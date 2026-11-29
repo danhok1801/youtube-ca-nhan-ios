@@ -9,6 +9,8 @@
   const playerStage = $('player-stage');
   const playerControls = $('player-controls');
   const playerSpinner = $('player-spinner');
+  const progressWrap = $('progress-wrap');
+  const scrubBubble = $('scrub-bubble');
   const seekSlider = $('seek-slider');
   const progressFill = $('progress-fill');
   const progressBuffer = $('progress-buffer');
@@ -449,6 +451,8 @@
     state.prefetchedId = null;
     lastSkippedEnd = -1;
     renderSponsorMarkers();
+    setProgressVisual(0);
+    progressBuffer.style.width = '0%';
 
     // Show Watch Sheet immediately (keep minimized if auto-next happened while minimized/locked)
     watchSheet.classList.remove('hidden');
@@ -735,9 +739,7 @@
 
     if (dur > 0 && !state.isScrubbing) {
       const pct = Math.min(100, (cur / dur) * 100);
-      progressFill.style.width = `${pct}%`;
-      miniProgressFill.style.width = `${pct}%`;
-      seekSlider.value = String(Math.round((cur / dur) * 1000));
+      setProgressVisual(pct);
       timeDisplay.textContent = `${fmtTime(cur)} / ${fmtTime(dur)}`;
     } else if (state.current && state.current.isLive) {
       timeDisplay.textContent = '🔴 TRỰC TIẾP';
@@ -853,10 +855,22 @@
     }
   }
 
+  function setProgressVisual(pct) {
+    const clamped = Math.max(0, Math.min(100, pct));
+    progressWrap.style.setProperty('--progress-pct', `${clamped}%`);
+    progressFill.style.width = `${clamped}%`;
+    miniProgressFill.style.width = `${clamped}%`;
+    seekSlider.value = String(Math.round(clamped * 10));
+  }
+
   function seekToSeconds(sec) {
     const dur = masterAudio.duration || (state.current && state.current.durationSeconds) || 0;
     const clamped = dur > 0 ? Math.max(0, Math.min(dur, sec)) : Math.max(0, sec);
     const shouldPlay = !masterAudio.paused;
+    if (dur > 0) {
+      setProgressVisual((clamped / dur) * 100);
+      timeDisplay.textContent = `${fmtTime(clamped)} / ${fmtTime(dur)}`;
+    }
     try { masterAudio.currentTime = clamped; } catch (_) {}
     if (!state.audioOnly && !document.hidden && slaveVideo.readyState >= 1) {
       try { slaveVideo.currentTime = clamped; } catch (_) {}
@@ -983,30 +997,89 @@
   $('next-btn').addEventListener('click', () => playNext(false));
   $('mini-next-btn').addEventListener('click', () => playNext(false));
 
-  seekSlider.addEventListener('input', () => {
-    state.isScrubbing = true;
-    const dur = masterAudio.duration || (state.current && state.current.durationSeconds) || 0;
-    const target = (Number(seekSlider.value) / 1000) * dur;
-    progressFill.style.width = `${Number(seekSlider.value) / 10}%`;
-    timeDisplay.textContent = `${fmtTime(target)} / ${fmtTime(dur)}`;
-  });
+  // YouTube-style Direct Touch & Pointer Scrubber (expanding red dot + floating time bubble)
+  let pendingScrubTarget = 0;
+  let mouseScrubbing = false;
 
-  function commitSliderSeek() {
-    if (!state.isScrubbing) return;
+  function scrubFromClientX(clientX) {
+    const rect = progressWrap.getBoundingClientRect();
+    if (!rect.width) return;
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     const dur = masterAudio.duration || (state.current && state.current.durationSeconds) || 0;
-    const target = (Number(seekSlider.value) / 1000) * dur;
-    state.isScrubbing = false;
-    seekToSeconds(target);
+    const target = ratio * dur;
+    pendingScrubTarget = target;
+    setProgressVisual(ratio * 100);
+    scrubBubble.textContent = fmtTime(target);
+    if (dur > 0) {
+      timeDisplay.textContent = `${fmtTime(target)} / ${fmtTime(dur)}`;
+    }
   }
 
-  seekSlider.addEventListener('change', () => {
-    const dur = masterAudio.duration || (state.current && state.current.durationSeconds) || 0;
-    const target = (Number(seekSlider.value) / 1000) * dur;
+  function startScrub(clientX) {
+    state.isScrubbing = true;
+    progressWrap.classList.add('scrubbing');
+    clearTimeout(state.controlsTimer);
+    playerControls.classList.add('visible');
+    scrubFromClientX(clientX);
+  }
+
+  function endScrub() {
+    if (!state.isScrubbing) return;
     state.isScrubbing = false;
-    seekToSeconds(target);
+    progressWrap.classList.remove('scrubbing');
+    seekToSeconds(pendingScrubTarget);
+    showControlsTemporarily();
+  }
+
+  progressWrap.addEventListener(
+    'touchstart',
+    (e) => {
+      if (!e.touches.length) return;
+      e.preventDefault();
+      e.stopPropagation();
+      startScrub(e.touches[0].clientX);
+    },
+    { passive: false }
+  );
+
+  progressWrap.addEventListener(
+    'touchmove',
+    (e) => {
+      if (!state.isScrubbing || !e.touches.length) return;
+      e.preventDefault();
+      e.stopPropagation();
+      scrubFromClientX(e.touches[0].clientX);
+    },
+    { passive: false }
+  );
+
+  progressWrap.addEventListener('touchend', (e) => {
+    e.stopPropagation();
+    endScrub();
   });
-  seekSlider.addEventListener('touchend', commitSliderSeek, { passive: true });
-  seekSlider.addEventListener('touchcancel', commitSliderSeek, { passive: true });
+
+  progressWrap.addEventListener('touchcancel', (e) => {
+    e.stopPropagation();
+    endScrub();
+  });
+
+  progressWrap.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    mouseScrubbing = true;
+    startScrub(e.clientX);
+  });
+
+  window.addEventListener('mousemove', (e) => {
+    if (!mouseScrubbing) return;
+    scrubFromClientX(e.clientX);
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (!mouseScrubbing) return;
+    mouseScrubbing = false;
+    endScrub();
+  });
 
   $('fullscreen-btn').addEventListener('click', () => {
     if (state.audioOnly) {
@@ -1412,22 +1485,62 @@
     });
   });
 
-  // Search Overlay + Live Autocomplete
+  // Search Overlay + YouTube-style Live Autocomplete
   const searchOverlay = $('search-overlay');
   const searchInput = $('search-input');
   const searchClear = $('search-clear-btn');
   const suggestBox = $('search-suggestions');
+  let suggestAbort = null;
+
+  const ICON_CLOCK_SVG = `<svg class="suggest-ico" viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9 9.01 9.01 0 0 0-9-9Zm0 16.5A7.5 7.5 0 1 1 19.5 12 7.51 7.51 0 0 1 12 19.5Zm.75-11.75h-1.5v4.56l3.47 2.08.77-1.28-2.74-1.64V7.75Z"/></svg>`;
+  const ICON_SEARCH_SVG = `<svg class="suggest-ico" viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M10.5 3a7.5 7.5 0 1 0 4.74 13.32l4.22 4.22a.75.75 0 1 0 1.06-1.06l-4.22-4.22A7.5 7.5 0 0 0 10.5 3Zm-6 7.5a6 6 0 1 1 12 0 6 6 0 0 1-12 0Z"/></svg>`;
+  const ICON_FILL_SVG = `<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M18.53 17.47 8.56 7.5h7.69a.75.75 0 0 0 0-1.5H6.75a.75.75 0 0 0-.75.75v9.5a.75.75 0 0 0 1.5 0V8.56l9.97 9.97a.75.75 0 1 0 1.06-1.06Z"/></svg>`;
+
+  function formatSuggestText(text, query) {
+    const q = (query || '').trim();
+    if (!q) return `<span class="suggest-match">${esc(text)}</span>`;
+    const lowerText = text.toLowerCase();
+    const lowerQ = q.toLowerCase();
+    if (lowerText.startsWith(lowerQ)) {
+      const head = text.slice(0, q.length);
+      const tail = text.slice(q.length);
+      return `<span class="suggest-typed">${esc(head)}</span><strong class="suggest-rest">${esc(tail)}</strong>`;
+    }
+    const idx = lowerText.indexOf(lowerQ);
+    if (idx !== -1) {
+      const before = text.slice(0, idx);
+      const match = text.slice(idx, idx + q.length);
+      const after = text.slice(idx + q.length);
+      return `<strong class="suggest-rest">${esc(before)}</strong><span class="suggest-typed">${esc(match)}</span><strong class="suggest-rest">${esc(after)}</strong>`;
+    }
+    return `<strong class="suggest-rest">${esc(text)}</strong>`;
+  }
+
+  function matchingHistoryItems(q) {
+    const lower = (q || '').trim().toLowerCase();
+    if (!lower) {
+      return state.searchHistory.slice(0, 12).map((text) => ({ text, isHistory: true }));
+    }
+    return state.searchHistory
+      .filter((h) => h.toLowerCase().includes(lower))
+      .slice(0, 3)
+      .map((text) => ({ text, isHistory: true }));
+  }
 
   function openSearchOverlay(prefill = '') {
     searchOverlay.classList.remove('hidden');
     searchInput.value = prefill;
     searchClear.classList.toggle('hidden', !prefill);
-    renderSuggestions(prefill ? [] : state.searchHistory, true);
+    renderSuggestions(matchingHistoryItems(prefill), prefill);
     setTimeout(() => searchInput.focus(), 30);
-    if (prefill) fetchSuggestions(prefill);
+    if (prefill.trim()) fetchSuggestions(prefill.trim());
   }
 
   function closeSearchOverlay() {
+    if (suggestAbort) {
+      suggestAbort.abort();
+      suggestAbort = null;
+    }
     searchOverlay.classList.add('hidden');
     searchInput.blur();
   }
@@ -1440,7 +1553,11 @@
   searchClear.addEventListener('click', () => {
     searchInput.value = '';
     searchClear.classList.add('hidden');
-    renderSuggestions(state.searchHistory, true);
+    if (suggestAbort) {
+      suggestAbort.abort();
+      suggestAbort = null;
+    }
+    renderSuggestions(matchingHistoryItems(''), '');
     searchInput.focus();
   });
 
@@ -1450,43 +1567,90 @@
     searchClear.classList.toggle('hidden', !val);
     clearTimeout(suggestTimer);
     if (!val) {
-      renderSuggestions(state.searchHistory, true);
+      if (suggestAbort) {
+        suggestAbort.abort();
+        suggestAbort = null;
+      }
+      renderSuggestions(matchingHistoryItems(''), '');
       return;
     }
-    suggestTimer = setTimeout(() => fetchSuggestions(val), 140);
+    // Instant local history matches while YouTube live suggestions load
+    const localHits = matchingHistoryItems(val);
+    if (localHits.length) {
+      renderSuggestions(localHits, val);
+    }
+    suggestTimer = setTimeout(() => fetchSuggestions(val), 90);
   });
 
   async function fetchSuggestions(q) {
+    if (suggestAbort) suggestAbort.abort();
+    suggestAbort = new AbortController();
     try {
-      const r = await fetch(`/api/suggest?q=${encodeURIComponent(q)}`);
+      const r = await fetch(`/api/suggest?q=${encodeURIComponent(q)}`, { signal: suggestAbort.signal });
       if (!r.ok) return;
       const list = await r.json();
-      if (searchInput.value.trim() === q) {
-        renderSuggestions(list, false);
+      if (searchInput.value.trim() !== q) return;
+      const merged = [];
+      const seen = new Set();
+      for (const h of matchingHistoryItems(q)) {
+        const key = h.text.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          merged.push(h);
+        }
       }
+      for (const txt of list || []) {
+        const key = String(txt).toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          merged.push({ text: String(txt), isHistory: false });
+        }
+      }
+      renderSuggestions(merged.slice(0, 12), q);
     } catch (_) {}
   }
 
-  function renderSuggestions(list, isHistory) {
-    suggestBox.innerHTML = (list || [])
+  function renderSuggestions(items, query = '') {
+    if (!items || !items.length) {
+      suggestBox.innerHTML = query
+        ? ''
+        : `<div class="suggest-empty">Nhập từ khóa để tìm kiếm trên YouTube</div>`;
+      return;
+    }
+    suggestBox.innerHTML = items
       .map(
-        (txt) => `
-        <div class="suggest-row" data-q="${esc(txt)}">
-          <span>${isHistory ? '🕒' : '🔍'}</span>
-          <span class="suggest-text">${esc(txt)}</span>
-          <button class="suggest-fill" data-fill="${esc(txt)}" aria-label="Điền từ khóa">↖</button>
+        (it) => `
+        <div class="suggest-row" data-q="${esc(it.text)}">
+          ${it.isHistory ? ICON_CLOCK_SVG : ICON_SEARCH_SVG}
+          <span class="suggest-text">${formatSuggestText(it.text, query)}</span>
+          ${
+            it.isHistory && !query
+              ? `<button type="button" class="suggest-del" data-del="${esc(it.text)}" aria-label="Xóa lịch sử">✕</button>`
+              : ''
+          }
+          <button type="button" class="suggest-fill" data-fill="${esc(it.text)}" aria-label="Điền vào ô tìm kiếm">${ICON_FILL_SVG}</button>
         </div>`
       )
       .join('');
 
     suggestBox.querySelectorAll('.suggest-row').forEach((row) => {
       row.addEventListener('click', (e) => {
+        const del = e.target.closest('.suggest-del');
+        if (del) {
+          e.stopPropagation();
+          const target = del.dataset.del;
+          state.searchHistory = state.searchHistory.filter((x) => x !== target);
+          saveState(false);
+          renderSuggestions(matchingHistoryItems(searchInput.value.trim()), searchInput.value.trim());
+          return;
+        }
         const fill = e.target.closest('.suggest-fill');
         if (fill) {
           e.stopPropagation();
           searchInput.value = fill.dataset.fill;
+          searchClear.classList.remove('hidden');
           searchInput.focus();
-          fetchSuggestions(searchInput.value);
+          fetchSuggestions(searchInput.value.trim());
           return;
         }
         executeSearch(row.dataset.q);

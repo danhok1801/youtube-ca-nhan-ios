@@ -830,7 +830,7 @@ async def api_suggest(q: str = Query("", min_length=0)) -> list[str]:
     try:
         url = (
             "https://suggestqueries-clients6.youtube.com/complete/search"
-            f"?client=youtube&hl=vi&gl=VN&ds=yt&q={quote(q)}"
+            f"?client=youtube&hl=vi&gl=VN&ds=yt&oe=utf-8&q={quote(q)}"
         )
         r = await http_client.get(url)
         text = r.text

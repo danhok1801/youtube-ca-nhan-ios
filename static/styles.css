@@ -523,6 +523,12 @@ button {
   font-size: 16px;
   user-select: text;
   -webkit-user-select: text;
+  -webkit-appearance: none;
+}
+
+.search-input-wrap input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  display: none;
 }
 
 .search-clear {
@@ -535,31 +541,78 @@ button {
   flex: 1;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
-  padding-bottom: var(--safe-bottom);
+  padding: 4px 0 var(--safe-bottom);
+}
+
+.suggest-empty {
+  padding: 36px 20px;
+  text-align: center;
+  font-size: 14.5px;
+  color: var(--muted);
 }
 
 .suggest-row {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 13px 16px;
-  font-size: 15.5px;
+  gap: 16px;
+  padding: 11px 12px 11px 16px;
+  font-size: 16px;
+  min-height: 48px;
 }
 
 .suggest-row:active {
   background: var(--surface);
 }
 
+.suggest-ico {
+  flex-shrink: 0;
+  color: var(--text);
+  opacity: 0.85;
+}
+
 .suggest-text {
   flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  letter-spacing: -0.1px;
+}
+
+.suggest-typed {
+  color: #b8b8b8;
+  font-weight: 400;
+}
+
+.suggest-rest {
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.suggest-match {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.suggest-del {
+  color: var(--muted);
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  flex-shrink: 0;
 }
 
 .suggest-fill {
   color: var(--muted);
-  padding: 6px 10px;
+  width: 38px;
+  height: 38px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 .search-active-bar {
@@ -626,7 +679,8 @@ button {
   aspect-ratio: 16 / 9;
   background: var(--oled);
   flex-shrink: 0;
-  overflow: hidden;
+  overflow: visible;
+  z-index: 8;
 }
 
 .player-stage video {
@@ -634,6 +688,7 @@ button {
   height: 100%;
   object-fit: contain;
   display: block;
+  background: var(--oled);
 }
 
 /* True Fullscreen Landscape Cinema Mode for iPhone 11 Pro Max (896x414 pt) */
@@ -652,12 +707,12 @@ button {
     aspect-ratio: auto;
   }
   .watch-sheet:not(.minimized) .player-controls {
-    padding: 12px max(20px, var(--safe-right)) calc(18px + var(--safe-bottom)) max(20px, var(--safe-left));
+    padding: 12px max(20px, var(--safe-right)) calc(34px + var(--safe-bottom)) max(20px, var(--safe-left));
   }
   .watch-sheet:not(.minimized) .progress-wrap {
-    left: max(16px, var(--safe-left));
-    right: max(16px, var(--safe-right));
-    bottom: max(6px, var(--safe-bottom));
+    left: max(18px, var(--safe-left));
+    right: max(18px, var(--safe-right));
+    bottom: max(8px, var(--safe-bottom));
   }
 }
 
@@ -784,11 +839,12 @@ button {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 8px 12px 14px;
+  padding: 8px 12px 18px;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.16s;
   z-index: 4;
+  overflow: hidden;
 }
 
 .player-controls.visible {
@@ -862,33 +918,42 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
-/* Progress Timeline */
+/* YouTube-style Progress Timeline with Expanding Red Scrubber Dot */
 .progress-wrap {
+  --progress-pct: 0%;
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 0;
-  height: 20px;
-  display: flex;
-  align-items: flex-end;
-  z-index: 7;
+  bottom: -16px;
+  height: 32px;
+  z-index: 12;
+  touch-action: none;
+  cursor: pointer;
 }
 
-.progress-wrap::before {
-  content: "";
+.progress-track {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 0;
+  top: 50%;
+  transform: translateY(-50%);
   height: 3.5px;
-  background: rgba(255, 255, 255, 0.26);
+  background: rgba(255, 255, 255, 0.28);
+  border-radius: 999px;
+  overflow: hidden;
+  transition: height 0.12s ease;
+  pointer-events: none;
+}
+
+.progress-wrap.scrubbing .progress-track {
+  height: 6px;
 }
 
 .progress-buffer {
   position: absolute;
   left: 0;
+  top: 0;
   bottom: 0;
-  height: 3.5px;
   width: 0%;
   background: rgba(255, 255, 255, 0.45);
 }
@@ -897,8 +962,8 @@ button {
   position: absolute;
   left: 0;
   right: 0;
+  top: 0;
   bottom: 0;
-  height: 3.5px;
   pointer-events: none;
   z-index: 2;
 }
@@ -914,22 +979,68 @@ button {
 .progress-fill {
   position: absolute;
   left: 0;
+  top: 0;
   bottom: 0;
-  height: 3.5px;
   width: 0%;
   background: var(--accent);
 }
 
+.progress-thumb {
+  position: absolute;
+  top: 50%;
+  left: clamp(6px, var(--progress-pct), calc(100% - 6px));
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--accent);
+  transform: translate(-50%, -50%) scale(1);
+  transition: transform 0.14s cubic-bezier(0.2, 0.9, 0.3, 1.25), box-shadow 0.14s ease;
+  pointer-events: none;
+  z-index: 4;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+  will-change: left, transform;
+}
+
+.progress-wrap.scrubbing .progress-thumb {
+  left: clamp(12px, var(--progress-pct), calc(100% - 12px));
+  transform: translate(-50%, -50%) scale(1.8);
+  box-shadow: 0 0 0 6px rgba(255, 0, 51, 0.3), 0 2px 10px rgba(0, 0, 0, 0.72);
+}
+
+.scrub-bubble {
+  position: absolute;
+  bottom: 32px;
+  left: clamp(34px, var(--progress-pct), calc(100% - 34px));
+  transform: translateX(-50%) translateY(4px) scale(0.88);
+  opacity: 0;
+  background: rgba(15, 15, 15, 0.94);
+  border: 0.5px solid rgba(255, 255, 255, 0.2);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 4px 10px;
+  border-radius: 6px;
+  pointer-events: none;
+  white-space: nowrap;
+  transition: opacity 0.1s ease, transform 0.14s cubic-bezier(0.2, 0.9, 0.3, 1.25);
+  z-index: 5;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.68);
+}
+
+.progress-wrap.scrubbing .scrub-bubble {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0) scale(1);
+}
+
 #seek-slider {
   position: absolute;
-  left: -4px;
-  right: -4px;
-  bottom: -6px;
-  width: calc(100% + 8px);
-  height: 28px;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   margin: 0;
   opacity: 0;
-  cursor: pointer;
+  pointer-events: none;
 }
 
 /* Mini Bar */
@@ -1013,7 +1124,7 @@ button {
 }
 
 .watch-title-box {
-  padding: 13px 14px 8px;
+  padding: 16px 14px 8px;
   cursor: pointer;
 }
 

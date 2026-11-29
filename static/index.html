@@ -13,7 +13,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png">
   <link rel="manifest" href="/manifest.webmanifest">
   <title>YouTube</title>
-  <link rel="stylesheet" href="/static/styles.css?v=8">
+  <link rel="stylesheet" href="/static/styles.css?v=9">
 </head>
 <body>
   <!-- Persistent Master Audio Element: NEVER destroyed so iOS Lock Screen keeps background session alive -->
@@ -203,9 +203,13 @@
 
       <!-- Scrubbable Timeline -->
       <div id="progress-wrap" class="progress-wrap">
-        <div id="progress-buffer" class="progress-buffer"></div>
-        <div id="sponsor-markers" class="sponsor-markers"></div>
-        <div id="progress-fill" class="progress-fill"></div>
+        <div id="scrub-bubble" class="scrub-bubble">0:00</div>
+        <div class="progress-track">
+          <div id="progress-buffer" class="progress-buffer"></div>
+          <div id="sponsor-markers" class="sponsor-markers"></div>
+          <div id="progress-fill" class="progress-fill"></div>
+        </div>
+        <div id="progress-thumb" class="progress-thumb"></div>
         <input id="seek-slider" type="range" min="0" max="1000" value="0" step="1" aria-label="Thanh tiến trình">
       </div>
     </div>
@@ -327,6 +331,6 @@
     </button>
   </nav>
 
-  <script src="/static/app.js?v=8"></script>
+  <script src="/static/app.js?v=9"></script>
 </body>
 </html>

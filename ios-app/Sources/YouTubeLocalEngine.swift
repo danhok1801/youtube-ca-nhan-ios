@@ -564,13 +564,21 @@ final class YouTubeLocalEngine {
   }
 
   private func fetchSuggestions(_ q: String) async -> [String] {
-    guard !q.isEmpty,
-          let enc = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-          let url = URL(string: "https://suggestqueries-clients6.youtube.com/complete/search?client=youtube&hl=vi&gl=VN&ds=yt&q=\(enc)")
-    else { return [] }
+    let trimmed = q.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return [] }
+    var comps = URLComponents(string: "https://suggestqueries-clients6.youtube.com/complete/search")
+    comps?.queryItems = [
+      URLQueryItem(name: "client", value: "youtube"),
+      URLQueryItem(name: "hl", value: "vi"),
+      URLQueryItem(name: "gl", value: "VN"),
+      URLQueryItem(name: "ds", value: "yt"),
+      URLQueryItem(name: "oe", value: "utf-8"),
+      URLQueryItem(name: "q", value: trimmed)
+    ]
+    guard let url = comps?.url else { return [] }
     let req = URLRequest(url: url, timeoutInterval: 5.0)
     guard let (data, _) = try? await URLSession.shared.data(for: req),
-          let text = String(data: data, encoding: .utf8),
+          let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1),
           let s = text.firstIndex(of: "("),
           let e = text.lastIndex(of: ")")
     else { return [] }
@@ -579,7 +587,18 @@ final class YouTubeLocalEngine {
           arr.count > 1,
           let items = arr[1] as? [[Any]]
     else { return [] }
-    return items.compactMap { $0.first as? String }
+    var out: [String] = []
+    var seen = Set<String>()
+    for item in items {
+      if let s = item.first as? String, !s.isEmpty {
+        let key = s.lowercased()
+        if seen.insert(key).inserted {
+          out.append(s)
+          if out.count >= 12 { break }
+        }
+      }
+    }
+    return out
   }
 
   private func fetchVisitorData() async -> String {

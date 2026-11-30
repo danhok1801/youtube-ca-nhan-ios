@@ -27,9 +27,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
   private func configureBackgroundAudioSession() {
     let session = AVAudioSession.sharedInstance()
-    // .moviePlayback activates Apple's fuller speaker/media DSP projection while
-    // keeping full .playback Lock Screen background audio, AirPlay & Bluetooth A2DP.
-    try? session.setCategory(.playback, mode: .moviePlayback, options: [])
+    // Only configure category/mode when needed so foregrounding never interrupts live WKWebView playback.
+    if session.category != .playback || session.mode != .moviePlayback {
+      try? session.setCategory(.playback, mode: .moviePlayback, options: [])
+    }
     try? session.setActive(true)
   }
 
@@ -41,6 +42,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     else { return }
     if type == .ended {
       configureBackgroundAudioSession()
+      NotificationCenter.default.post(name: Notification.Name("ytAudioShouldResume"), object: nil)
     }
   }
 }

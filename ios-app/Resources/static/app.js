@@ -39,6 +39,7 @@
     prefetchedId: null,
     controlsTimer: null,
     isScrubbing: false,
+    wantPlay: false,
     sleepUntil: 0,        // timestamp ms, or -1 for end-of-track
     sleepTimerId: null,
     searchHistory: [],
@@ -314,6 +315,24 @@
     }
   }
 
+  let lastForegroundAt = 0;
+  let lastSlavePlayAt = 0;
+
+  function safePlaySlaveVideo() {
+    if (!state.current || state.audioOnly || document.hidden || watchSheet.classList.contains('minimized')) return;
+    slaveVideo.muted = true;
+    try { slaveVideo.volume = 0; } catch (_) {}
+    try { slaveVideo.disableRemotePlayback = true; } catch (_) {}
+    lastSlavePlayAt = Date.now();
+    slaveVideo.play().catch(() => {});
+    // Guard: if iOS WebKit pauses masterAudio when muted video resumes, restore masterAudio immediately
+    setTimeout(() => {
+      if (state.current && state.wantPlay && masterAudio.paused) {
+        masterAudio.play().catch(() => {});
+      }
+    }, 120);
+  }
+
   function attachAndSyncVideo(forceReload = false) {
     if (!state.current || state.audioOnly || state.current.isLive) return;
     if (document.hidden || watchSheet.classList.contains('minimized')) return;
@@ -330,7 +349,7 @@
           try { slaveVideo.currentTime = masterAudio.currentTime; } catch (_) {}
         }
         if (!masterAudio.paused) {
-          slaveVideo.play().catch(() => {});
+          safePlaySlaveVideo();
         }
       };
       slaveVideo.addEventListener('loadedmetadata', syncWhenReady, { once: true });
@@ -340,7 +359,7 @@
         try { slaveVideo.currentTime = masterAudio.currentTime; } catch (_) {}
       }
       if (!masterAudio.paused && slaveVideo.paused) {
-        slaveVideo.play().catch(() => {});
+        safePlaySlaveVideo();
       }
     }
   }
@@ -359,9 +378,11 @@
       });
 
       navigator.mediaSession.setActionHandler('play', () => {
+        state.wantPlay = true;
         masterAudio.play().catch(() => {});
       });
       navigator.mediaSession.setActionHandler('pause', () => {
+        state.wantPlay = false;
         masterAudio.pause();
       });
       navigator.mediaSession.setActionHandler('previoustrack', () => {
@@ -464,6 +485,7 @@
     }
 
     // 1. CRITICAL FOR iOS: Start masterAudio synchronously inside user gesture / ended tick!
+    state.wantPlay = true;
     playerSpinner.classList.remove('hidden');
     applyMaxVolume();
     masterAudio.playbackRate = state.playbackRate;
@@ -630,12 +652,19 @@
     updatePlayIcons(true);
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
     if (!state.audioOnly && !document.hidden && !watchSheet.classList.contains('minimized')) {
-      slaveVideo.play().catch(() => {});
+      safePlaySlaveVideo();
     }
     updatePositionState();
   });
 
   masterAudio.addEventListener('pause', () => {
+    const now = Date.now();
+    const recentTransition = now - lastForegroundAt < 2000 || now - lastSlavePlayAt < 1000;
+    if (state.current && state.wantPlay && recentTransition) {
+      // iOS WebKit auto-paused audio during screen unlock / video re-attach -> keep playing!
+      masterAudio.play().catch(() => {});
+      return;
+    }
     updatePlayIcons(false);
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
     slaveVideo.pause();
@@ -654,7 +683,7 @@
         try { slaveVideo.currentTime = cur; } catch (_) {}
       }
       if (!masterAudio.paused) {
-        slaveVideo.play().catch(() => {});
+        safePlaySlaveVideo();
       }
     }
     updatePositionState();
@@ -664,7 +693,7 @@
     if (!masterAudio.paused && !masterAudio.seeking) {
       playerSpinner.classList.add('hidden');
       if (!state.audioOnly && !document.hidden && !watchSheet.classList.contains('minimized') && slaveVideo.paused) {
-        slaveVideo.play().catch(() => {});
+        safePlaySlaveVideo();
       }
     }
   });
@@ -775,7 +804,7 @@
       } else if (slaveVideo.playbackRate !== state.playbackRate) {
         slaveVideo.playbackRate = state.playbackRate;
       }
-      if (slaveVideo.paused) slaveVideo.play().catch(() => {});
+      if (slaveVideo.paused) safePlaySlaveVideo();
     }
 
     // Pre-warm next track 28s before end so locked-screen transition takes <30ms
@@ -798,12 +827,14 @@
 
   masterAudio.addEventListener('ended', () => {
     if (state.sleepUntil === -1) {
+      state.wantPlay = false;
       state.sleepUntil = 0;
       updateSleepUI();
       updatePlayIcons(false);
       return;
     }
     if (state.loopMode === 'one') {
+      state.wantPlay = true;
       masterAudio.currentTime = 0;
       masterAudio.play().catch(() => {});
       return;
@@ -811,15 +842,43 @@
     playNext(true);
   });
 
-  // Screen Lock / Unlock handler: pause hidden video while locked to save battery;
-  // masterAudio keeps playing seamlessly in iOS background!
+  // Screen Lock / Unlock handler: keep masterAudio running seamlessly across lock & unlock;
+  // delay slaveVideo re-attach slightly after unlock so it never collides with masterAudio focus.
+  function handleForegroundWake() {
+    lastForegroundAt = Date.now();
+    if (!state.current) return;
+
+    if (state.wantPlay) {
+      const ensureAudioRunning = () => {
+        if (state.current && state.wantPlay && masterAudio.paused) {
+          masterAudio.play().catch(() => {});
+        }
+      };
+      ensureAudioRunning();
+      setTimeout(ensureAudioRunning, 220);
+      setTimeout(ensureAudioRunning, 650);
+    }
+
+    if (!state.audioOnly && !document.hidden && !watchSheet.classList.contains('minimized')) {
+      setTimeout(() => {
+        if (state.current && !state.audioOnly && !document.hidden && !watchSheet.classList.contains('minimized')) {
+          attachAndSyncVideo(false);
+        }
+      }, 320);
+    }
+  }
+  window.__onNativeForeground = handleForegroundWake;
+
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       slaveVideo.pause();
       updatePositionState();
-    } else if (state.current && !state.audioOnly && !watchSheet.classList.contains('minimized')) {
-      attachAndSyncVideo(false);
+    } else {
+      handleForegroundWake();
     }
+  });
+  window.addEventListener('pageshow', () => {
+    if (!document.hidden) handleForegroundWake();
   });
 
   function peekNextTrack() {
@@ -966,6 +1025,7 @@
   }
 
   function closePlayer() {
+    state.wantPlay = false;
     masterAudio.pause();
     masterAudio.removeAttribute('src');
     slaveVideo.pause();
@@ -988,9 +1048,11 @@
   function togglePlayPause() {
     if (!state.current) return;
     if (masterAudio.paused) {
+      state.wantPlay = true;
       applyMaxVolume();
       masterAudio.play().catch(() => {});
     } else {
+      state.wantPlay = false;
       masterAudio.pause();
     }
     showControlsTemporarily();
@@ -1359,6 +1421,7 @@
     const tick = () => {
       const rem = Math.max(0, Math.ceil((state.sleepUntil - Date.now()) / 1000));
       if (rem <= 0) {
+        state.wantPlay = false;
         state.sleepUntil = 0;
         masterAudio.pause();
         updateSleepUI();

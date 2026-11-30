@@ -63,6 +63,18 @@ final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate
       name: UIApplication.willEnterForegroundNotification,
       object: nil
     )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(onForeground),
+      name: UIApplication.didBecomeActiveNotification,
+      object: nil
+    )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(onAudioShouldResume),
+      name: Notification.Name("ytAudioShouldResume"),
+      object: nil
+    )
   }
 
   override func viewSafeAreaInsetsDidChange() {
@@ -97,8 +109,17 @@ final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate
   @objc private func onForeground() {
     server?.ensureRunning()
     let session = AVAudioSession.sharedInstance()
-    try? session.setCategory(.playback, mode: .moviePlayback, options: [])
-    try? session.setActive(true)
+    if session.category != .playback || session.mode != .moviePlayback {
+      try? session.setCategory(.playback, mode: .moviePlayback, options: [])
+      try? session.setActive(true)
+    }
+    webView?.evaluateJavaScript("window.__onNativeForeground && window.__onNativeForeground();", completionHandler: nil)
+  }
+
+  @objc private func onAudioShouldResume() {
+    DispatchQueue.main.async { [weak self] in
+      self?.webView?.evaluateJavaScript("window.__onNativeForeground && window.__onNativeForeground();", completionHandler: nil)
+    }
   }
 
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -113,8 +134,10 @@ final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate
 
   private func setMaxSystemVolume() {
     let session = AVAudioSession.sharedInstance()
-    try? session.setCategory(.playback, mode: .moviePlayback, options: [])
-    try? session.setActive(true)
+    if session.category != .playback || session.mode != .moviePlayback {
+      try? session.setCategory(.playback, mode: .moviePlayback, options: [])
+      try? session.setActive(true)
+    }
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
       guard let self else { return }
       self.volumeView.layoutIfNeeded()

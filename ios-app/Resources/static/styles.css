@@ -97,9 +97,10 @@ button {
 }
 
 .yt-wordmark {
-  font-size: 20.5px;
+  font-size: 19px;
   font-weight: 700;
-  letter-spacing: -0.7px;
+  letter-spacing: -0.6px;
+  white-space: nowrap;
 }
 
 .yt-region {

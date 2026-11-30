@@ -1,8 +1,8 @@
-const CACHE_NAME = 'yt-personal-v10';
+const CACHE_NAME = 'yt-personal-v11';
 const SHELL = [
   '/',
-  '/static/styles.css?v=10',
-  '/static/app.js?v=10',
+  '/static/styles.css?v=11',
+  '/static/app.js?v=11',
   '/static/icons/icon-192.png',
   '/apple-touch-icon.png'
 ];

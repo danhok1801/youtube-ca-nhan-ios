@@ -351,7 +351,7 @@
       navigator.mediaSession.metadata = new MediaMetadata({
         title: state.current.title || 'YouTube',
         artist: state.current.channel || 'YouTube',
-        album: 'YouTube Cá Nhân',
+        album: 'YouTube Fake',
         artwork: [
           { src: `https://i.ytimg.com/vi/${state.current.id}/hqdefault.jpg`, sizes: '480x360', type: 'image/jpeg' },
           { src: state.current.thumbnail, sizes: '1280x720', type: 'image/jpeg' }
@@ -1655,7 +1655,7 @@
     if (!items || !items.length) {
       suggestBox.innerHTML = query
         ? ''
-        : `<div class="suggest-empty">Nhập từ khóa để tìm kiếm trên YouTube</div>`;
+        : `<div class="suggest-empty">Nhập từ khóa để tìm kiếm trên YouTube Fake</div>`;
       return;
     }
     suggestBox.innerHTML = items
@@ -2183,7 +2183,7 @@
 
       return await new Promise((resolve) => {
         openSheet(
-          '🔒 Mở khóa YouTube Cá Nhân',
+          '🔒 Mở khóa YouTube Fake',
           `
           <div class="desc-text" style="margin-bottom:12px">
             Nhập mã PIN riêng của bạn (chỉ cần nhập 1 lần duy nhất trên iPhone này):

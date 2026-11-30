@@ -5,7 +5,7 @@
   <key>CFBundleDevelopmentRegion</key>
   <string>vi</string>
   <key>CFBundleDisplayName</key>
-  <string>YouTube</string>
+  <string>YouTube Fake</string>
   <key>CFBundleExecutable</key>
   <string>$(EXECUTABLE_NAME)</string>
   <key>CFBundleIdentifier</key>

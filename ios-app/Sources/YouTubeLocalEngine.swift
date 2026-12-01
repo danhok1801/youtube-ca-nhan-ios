@@ -295,7 +295,8 @@ final class YouTubeLocalEngine {
 
     default:
       if path.hasPrefix("/api/stream/") {
-        let vid = String(path.dropFirst("/api/stream/".count))
+        var vid = String(path.dropFirst("/api/stream/".count))
+        if vid.hasSuffix(".m4a") { vid = String(vid.dropLast(4)) }
         return await handleStream(videoId: vid, req: req)
       } else if path.hasPrefix("/api/player/") {
         let vid = String(path.dropFirst("/api/player/".count))
@@ -354,13 +355,16 @@ final class YouTubeLocalEngine {
     let hlsAudio = p["hlsAudioUrl"] as? String ?? ""
     let hlsVideos = p["hlsVideoUrls"] as? [String: String]
 
-    // Fast path: 302 redirect to native Apple HLS .m3u8 (instant seek, 0% 403) or direct CDN MP4
+    // Fast path: 302 redirect to native Apple HLS .m3u8 (or direct MP4 when ?raw=1 for native DSP tap)
     if !forceProxy {
+      let preferRaw = req.query["raw"] == "1"
       let targetURLStr: String
       if mediaType == "video" {
         targetURLStr = pickURLFromMap(hlsVideos, desiredQ: q)
           ?? pickURLFromMap(directVideos, desiredQ: q)
           ?? (!hlsAudio.isEmpty ? hlsAudio : directAudio)
+      } else if preferRaw {
+        targetURLStr = !directAudio.isEmpty ? directAudio : hlsAudio
       } else {
         targetURLStr = !hlsAudio.isEmpty ? hlsAudio : directAudio
       }

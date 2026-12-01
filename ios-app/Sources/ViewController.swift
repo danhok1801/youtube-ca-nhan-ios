@@ -61,6 +61,7 @@ final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate
     }
     server.start { [weak self] port in
       guard let self, let url = URL(string: "http://127.0.0.1:\(port)/") else { return }
+      self.nativeAudio.localPort = Int(port)
       self.webView.load(URLRequest(url: url))
     }
 

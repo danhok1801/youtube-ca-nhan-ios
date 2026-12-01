@@ -28,16 +28,19 @@ final class NativeBoostAudioPlayer {
   private var boostGain: Float = 4.2
   private var wantPlay: Bool = false
   private var isSwitching: Bool = false
+  private var tapAttachedForGen: Int = -1
+  private var pendingSeekTime: Double? = nil
+
   private var currentVideoId: String = ""
+  private var directAudioURL: String = ""
   private var fallbackHlsURL: String = ""
-  private var triedHlsFallback: Bool = false
+  private var fallbackTier: Int = 0  // 0 = .m4a + tap, 1 = directAudio no tap, 2 = hlsAudio no tap
 
   private var nowPlayingTitle: String = "YouTube Fake"
   private var nowPlayingArtist: String = ""
   private var nowPlayingArtwork: MPMediaItemArtwork?
 
-  private let visionUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
-
+  var localPort: Int = 18899
   var onEvent: (([String: Any]) -> Void)?
   var resolveAudio: ((String) async -> (directAudio: String, hlsAudio: String, hlsMaster: String, isLive: Bool, duration: Double))?
 
@@ -50,6 +53,8 @@ final class NativeBoostAudioPlayer {
   }
 
   deinit {
+    statusObs?.invalidate()
+    timeControlObs?.invalidate()
     if let obs = timeObserver {
       player.removeTimeObserver(obs)
     }
@@ -66,6 +71,13 @@ final class NativeBoostAudioPlayer {
     try? session.setActive(true)
   }
 
+  private func startPlaybackAtDesiredRate() {
+    player.play()
+    if abs(desiredRate - 1.0) > 0.01 {
+      player.rate = desiredRate
+    }
+  }
+
   private func setupObservers() {
     timeControlObs = player.observe(\.timeControlStatus, options: [.new]) { [weak self] p, _ in
       guard let self else { return }
@@ -74,10 +86,14 @@ final class NativeBoostAudioPlayer {
         case .waitingToPlayAtSpecifiedRate:
           self.emitState("waiting")
         case .playing:
+          self.isSwitching = false
+          if abs(self.desiredRate - 1.0) > 0.01 && abs(p.rate - self.desiredRate) > 0.05 {
+            p.rate = self.desiredRate
+          }
           self.emitState("playing")
           self.updateNowPlayingInfo()
         case .paused:
-          if !self.isSwitching {
+          if !self.isSwitching && !self.wantPlay {
             self.emitState("pause")
             self.updateNowPlayingInfo()
           }
@@ -110,7 +126,7 @@ final class NativeBoostAudioPlayer {
     cc.togglePlayPauseCommand.isEnabled = true
     cc.togglePlayPauseCommand.addTarget { [weak self] _ in
       guard let self else { return .commandFailed }
-      if self.player.timeControlStatus == .playing {
+      if self.player.timeControlStatus == .playing || self.wantPlay {
         self.pause()
       } else {
         self.play()
@@ -159,7 +175,7 @@ final class NativeBoostAudioPlayer {
 
   func setRate(_ rate: Float) {
     desiredRate = max(0.5, min(2.5, rate))
-    if player.timeControlStatus == .playing || wantPlay {
+    if player.timeControlStatus == .playing {
       player.rate = desiredRate
     }
     updateNowPlayingInfo()
@@ -191,129 +207,176 @@ final class NativeBoostAudioPlayer {
     let gen = loadGen
     isSwitching = true
     wantPlay = true
-    player.pause()
+    tapAttachedForGen = -1
+    pendingSeekTime = resumeAt > 0.5 ? resumeAt : nil
     currentVideoId = videoId
+    directAudioURL = ""
     fallbackHlsURL = ""
-    triedHlsFallback = false
+    fallbackTier = 0
+    player.pause()
     emitState("waiting")
 
     Task { [weak self] in
       guard let self else { return }
-      var primaryUrlStr = directUrl ?? ""
-      var hlsFallback = ""
+      var primaryDirect = directUrl ?? ""
+      var hlsBackup = ""
       var isLive = false
 
       if !videoId.isEmpty, let resolver = self.resolveAudio {
         let info = await resolver(videoId)
         isLive = info.isLive
         if isLive {
-          primaryUrlStr = !info.hlsMaster.isEmpty ? info.hlsMaster : info.hlsAudio
+          primaryDirect = !info.hlsMaster.isEmpty ? info.hlsMaster : info.hlsAudio
+          hlsBackup = ""
         } else {
-          // Prefer direct VISIONOS audio/mp4 (itag 140) so MTAudioProcessingTap DSP boost runs on CoreAudio thread!
-          primaryUrlStr = !info.directAudio.isEmpty ? info.directAudio : info.hlsAudio
-          hlsFallback = info.hlsAudio
+          primaryDirect = info.directAudio
+          hlsBackup = !info.hlsAudio.isEmpty ? info.hlsAudio : info.hlsMaster
         }
       }
 
-      guard gen == self.loadGen else { return }
-      guard !primaryUrlStr.isEmpty, let url = URL(string: primaryUrlStr) else {
-        await MainActor.run {
-          self.isSwitching = false
-          self.emitState("error")
+      await MainActor.run {
+        guard gen == self.loadGen else { return }
+        self.directAudioURL = primaryDirect
+        self.fallbackHlsURL = hlsBackup
+
+        if isLive || primaryDirect.isEmpty || primaryDirect.contains(".m3u8") {
+          let chosen = !primaryDirect.isEmpty ? primaryDirect : hlsBackup
+          guard !chosen.isEmpty, let u = URL(string: chosen) else {
+            self.isSwitching = false
+            self.emitState("error")
+            return
+          }
+          self.fallbackTier = 2
+          self.startItem(url: u, gen: gen, attachTap: false, overrideMime: false)
+        } else {
+          // Tier 0: Local .m4a loopback 302 -> direct Google CDN MP4 so AVURLAsset recognizes container on iOS 16/17/18
+          let m4aStr = "http://127.0.0.1:\(self.localPort)/api/stream/\(videoId).m4a?type=audio&raw=1"
+          let chosenUrl = (!videoId.isEmpty ? URL(string: m4aStr) : nil) ?? URL(string: primaryDirect)
+          guard let u = chosenUrl else {
+            self.isSwitching = false
+            self.emitState("error")
+            return
+          }
+          self.fallbackTier = 0
+          self.startItem(url: u, gen: gen, attachTap: true, overrideMime: true)
         }
-        return
       }
-      self.fallbackHlsURL = hlsFallback
-      await self.startItem(url: url, gen: gen, resumeAt: resumeAt, attachTap: !isLive && !primaryUrlStr.contains(".m3u8"))
     }
   }
 
-  private func startItem(url: URL, gen: Int, resumeAt: Double, attachTap: Bool) async {
-    let asset = AVURLAsset(
-      url: url,
-      options: ["AVURLAssetHTTPHeaderFieldsKey": ["User-Agent": visionUA]]
-    )
+  private func triggerFallback(gen: Int) {
+    guard gen == loadGen else { return }
+    if fallbackTier == 0 && !directAudioURL.isEmpty, let u = URL(string: directAudioURL) {
+      fallbackTier = 1
+      startItem(url: u, gen: gen, attachTap: false, overrideMime: true)
+      return
+    }
+    if fallbackTier < 2 && !fallbackHlsURL.isEmpty, let hls = URL(string: fallbackHlsURL) {
+      fallbackTier = 2
+      startItem(url: hls, gen: gen, attachTap: false, overrideMime: false)
+      return
+    }
+    isSwitching = false
+    emitState("error")
+  }
 
-    var audioMix: AVMutableAudioMix?
-    var tapCtx: BoostTapContext?
+  private func startItem(url: URL, gen: Int, attachTap: Bool, overrideMime: Bool) {
+    statusObs?.invalidate()
+    statusObs = nil
+    if let endObs = endObserver {
+      NotificationCenter.default.removeObserver(endObs)
+      endObserver = nil
+    }
+    currentTapContext = nil
 
-    if attachTap {
-      if let tracks = try? await asset.loadTracks(withMediaType: .audio), let track = tracks.first {
-        let ctx = BoostTapContext(gain: self.boostGain)
-        if let tap = createBoostTap(context: ctx) {
-          let mix = AVMutableAudioMix()
-          let params = AVMutableAudioMixInputParameters(track: track)
-          params.audioTapProcessor = tap.takeRetainedValue()
-          mix.inputParameters = [params]
-          audioMix = mix
-          tapCtx = ctx
+    var options: [String: Any] = [:]
+    if overrideMime {
+      if #available(iOS 17.0, *) {
+        options[AVURLAssetOverrideMIMETypeKey] = "audio/mp4"
+      }
+    }
+    let asset = AVURLAsset(url: url, options: options.isEmpty ? nil : options)
+    let item = AVPlayerItem(asset: asset)
+    item.preferredForwardBufferDuration = 8.0
+
+    // Observe BOTH .new and .initial so we NEVER miss .readyToPlay and deadlock isSwitching!
+    statusObs = item.observe(\.status, options: [.new, .initial]) { [weak self] it, _ in
+      guard let self, gen == self.loadGen else { return }
+      DispatchQueue.main.async {
+        guard gen == self.loadGen else { return }
+        switch it.status {
+        case .readyToPlay:
+          self.isSwitching = false
+          if attachTap && self.tapAttachedForGen != gen {
+            self.tapAttachedForGen = gen
+            self.attachTapAsync(to: it, asset: asset, gen: gen)
+          }
+          self.emitState("loadedmetadata")
+          self.emitState("canplay")
+          if let target = self.pendingSeekTime, target > 0.5 {
+            self.pendingSeekTime = nil
+            let cm = CMTime(seconds: target, preferredTimescale: 600)
+            self.player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+              guard let self, gen == self.loadGen else { return }
+              DispatchQueue.main.async {
+                if self.wantPlay { self.startPlaybackAtDesiredRate() }
+                self.emitState("seeked")
+              }
+            }
+          } else if self.wantPlay {
+            self.startPlaybackAtDesiredRate()
+          }
+        case .failed:
+          self.triggerFallback(gen: gen)
+        default:
+          break
         }
       }
     }
 
-    guard gen == self.loadGen else { return }
+    endObserver = NotificationCenter.default.addObserver(
+      forName: .AVPlayerItemDidPlayToEndTime,
+      object: item,
+      queue: .main
+    ) { [weak self] _ in
+      guard let self, gen == self.loadGen else { return }
+      self.emitState("ended")
+    }
 
-    await MainActor.run {
-      guard gen == self.loadGen else { return }
-      self.statusObs?.invalidate()
-      self.statusObs = nil
-      if let endObs = self.endObserver {
-        NotificationCenter.default.removeObserver(endObs)
-        self.endObserver = nil
-      }
+    player.replaceCurrentItem(with: item)
+    if wantPlay {
+      startPlaybackAtDesiredRate()
+    }
+    updateNowPlayingInfo()
 
-      let item = AVPlayerItem(asset: asset)
-      item.preferredForwardBufferDuration = 8.0
-      if let audioMix {
-        item.audioMix = audioMix
+    // 5-second watchdog: if Tier 0/1 hangs before playing, auto-fall back to guaranteed HLS stream
+    let watchedTier = fallbackTier
+    DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak self] in
+      guard let self, gen == self.loadGen, self.fallbackTier == watchedTier, self.wantPlay else { return }
+      let notPlaying = self.player.timeControlStatus != .playing && self.currentTimeSeconds() < 0.1
+      if item.status != .readyToPlay || notPlaying {
+        self.triggerFallback(gen: gen)
       }
-      self.currentTapContext = tapCtx
+    }
+  }
 
-      self.statusObs = item.observe(\.status, options: [.new]) { [weak self] it, _ in
-        guard let self, gen == self.loadGen else { return }
-        DispatchQueue.main.async {
-          if it.status == .readyToPlay {
-            self.isSwitching = false
-            self.emitState("loadedmetadata")
-            self.emitState("canplay")
-            if resumeAt > 0.5 {
-              let t = CMTime(seconds: resumeAt, preferredTimescale: 600)
-              self.player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
-                if self.wantPlay {
-                  self.player.playImmediately(atRate: self.desiredRate)
-                }
-              }
-            } else if self.wantPlay {
-              self.player.playImmediately(atRate: self.desiredRate)
-            }
-          } else if it.status == .failed {
-            if !self.triedHlsFallback, !self.fallbackHlsURL.isEmpty, let hls = URL(string: self.fallbackHlsURL) {
-              self.triedHlsFallback = true
-              Task { [weak self] in
-                await self?.startItem(url: hls, gen: gen, resumeAt: resumeAt, attachTap: false)
-              }
-            } else {
-              self.isSwitching = false
-              self.emitState("error")
-            }
-          }
-        }
+  private func attachTapAsync(to item: AVPlayerItem, asset: AVURLAsset, gen: Int) {
+    Task { [weak self] in
+      guard let self else { return }
+      guard let tracks = try? await asset.loadTracks(withMediaType: .audio),
+            let track = tracks.first
+      else { return }
+      await MainActor.run {
+        guard gen == self.loadGen, self.player.currentItem === item else { return }
+        let ctx = BoostTapContext(gain: self.boostGain)
+        guard let tap = self.createBoostTap(context: ctx) else { return }
+        let mix = AVMutableAudioMix()
+        let params = AVMutableAudioMixInputParameters(track: track)
+        params.audioTapProcessor = tap.takeRetainedValue()
+        mix.inputParameters = [params]
+        self.currentTapContext = ctx
+        item.audioMix = mix
       }
-
-      self.endObserver = NotificationCenter.default.addObserver(
-        forName: .AVPlayerItemDidPlayToEndTime,
-        object: item,
-        queue: .main
-      ) { [weak self] _ in
-        guard let self, gen == self.loadGen else { return }
-        self.emitState("ended")
-      }
-
-      self.player.replaceCurrentItem(with: item)
-      if self.wantPlay {
-        self.player.playImmediately(atRate: self.desiredRate)
-      }
-      self.updateNowPlayingInfo()
     }
   }
 
@@ -345,7 +408,7 @@ final class NativeBoostAudioPlayer {
           nil,
           numberFramesOut
         )
-        guard status == noErr else { return }
+        guard status == noErr, numberFramesOut.pointee > 0 else { return }
 
         let ctx = Unmanaged<BoostTapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
         let targetGain = ctx.gain
@@ -356,35 +419,40 @@ final class NativeBoostAudioPlayer {
           var sumSq: Float = 0
           var totalSamples = 0
           for buf in abl {
-            guard let mData = buf.mData else { continue }
+            guard let mData = buf.mData, buf.mDataByteSize >= 4 else { continue }
             let count = Int(buf.mDataByteSize) / MemoryLayout<Float>.size
             let ptr = mData.assumingMemoryBound(to: Float.self)
             for i in 0..<count {
               let s = ptr[i]
-              sumSq += s * s
+              if s.isFinite {
+                sumSq += s * s
+                totalSamples += 1
+              }
             }
-            totalSamples += count
           }
           if totalSamples > 0 {
             let rms = sqrtf(sumSq / Float(totalSamples))
-            let coeff: Float = rms > ctx.env ? 0.25 : 0.02
-            ctx.env = ctx.env + (rms - ctx.env) * coeff
+            if rms.isFinite {
+              let coeff: Float = rms > ctx.env ? 0.25 : 0.02
+              ctx.env = ctx.env + (rms - ctx.env) * coeff
+            }
           }
-          // Adaptive loudness maximizer + smooth tanhf brickwall limiter (zero clipping)
-          let ceilingGain = 0.82 / max(ctx.env, 0.07)
+          let safeEnv = (ctx.env.isFinite && ctx.env > 0.07) ? ctx.env : 0.07
+          let ceilingGain = 0.82 / safeEnv
           let effGain = min(targetGain, max(1.35, ceilingGain))
           for buf in abl {
-            guard let mData = buf.mData else { continue }
+            guard let mData = buf.mData, buf.mDataByteSize >= 4 else { continue }
             let count = Int(buf.mDataByteSize) / MemoryLayout<Float>.size
             let ptr = mData.assumingMemoryBound(to: Float.self)
             for i in 0..<count {
-              ptr[i] = tanhf(ptr[i] * effGain) * 0.985
+              let s = ptr[i]
+              ptr[i] = s.isFinite ? (tanhf(s * effGain) * 0.985) : 0
             }
           }
         } else if ctx.isInt16 {
           let effGain = min(targetGain, 3.2)
           for buf in abl {
-            guard let mData = buf.mData else { continue }
+            guard let mData = buf.mData, buf.mDataByteSize >= 2 else { continue }
             let count = Int(buf.mDataByteSize) / MemoryLayout<Int16>.size
             let ptr = mData.assumingMemoryBound(to: Int16.self)
             for i in 0..<count {
@@ -415,7 +483,7 @@ final class NativeBoostAudioPlayer {
     ensureAudioSession()
     wantPlay = true
     if !isSwitching && player.currentItem != nil {
-      player.playImmediately(atRate: desiredRate)
+      startPlaybackAtDesiredRate()
     }
     updateNowPlayingInfo()
   }
@@ -423,6 +491,7 @@ final class NativeBoostAudioPlayer {
   func pause() {
     wantPlay = false
     player.pause()
+    emitState("pause")
     updateNowPlayingInfo()
   }
 
@@ -430,6 +499,7 @@ final class NativeBoostAudioPlayer {
     loadGen += 1
     wantPlay = false
     isSwitching = false
+    pendingSeekTime = nil
     player.pause()
     player.replaceCurrentItem(with: nil)
     currentTapContext = nil
@@ -439,24 +509,30 @@ final class NativeBoostAudioPlayer {
   func seek(to seconds: Double) {
     guard seconds.isFinite else { return }
     let clamped = max(0, seconds)
+    guard let item = player.currentItem, item.status == .readyToPlay else {
+      pendingSeekTime = clamped
+      return
+    }
     let cm = CMTime(seconds: clamped, preferredTimescale: 600)
     emitState("waiting")
     player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
-      guard let self, finished else { return }
+      guard let self else { return }
       DispatchQueue.main.async {
-        if self.wantPlay && self.player.timeControlStatus != .playing {
-          self.player.playImmediately(atRate: self.desiredRate)
+        if finished {
+          if self.wantPlay && self.player.timeControlStatus != .playing {
+            self.startPlaybackAtDesiredRate()
+          }
+          self.emitState("seeked")
+          self.updateNowPlayingInfo()
         }
-        self.emitState("seeked")
-        self.updateNowPlayingInfo()
       }
     }
   }
 
   func resumeIfWanted() {
     ensureAudioSession()
-    if wantPlay && player.currentItem != nil && player.timeControlStatus == .paused {
-      player.playImmediately(atRate: desiredRate)
+    if wantPlay && !isSwitching && player.currentItem != nil && player.timeControlStatus == .paused {
+      startPlaybackAtDesiredRate()
     }
   }
 
@@ -497,7 +573,7 @@ final class NativeBoostAudioPlayer {
   }
 
   private func emitState(_ type: String) {
-    let paused = (player.timeControlStatus == .paused) && !wantPlay
+    let paused = !wantPlay
     let payload: [String: Any] = [
       "type": type,
       "currentTime": currentTimeSeconds(),

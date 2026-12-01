@@ -30,7 +30,6 @@
     quality: 720,
     playbackRate: 1,
     audioOnly: false,
-    maxVolume: true,
     sponsorSkip: true,
     autoplay: true,
     loopMode: 'off',      // 'off' | 'all' | 'one'
@@ -69,7 +68,6 @@
       const parsed = JSON.parse(raw);
       if (parsed.quality) state.quality = parsed.quality;
       if (typeof parsed.audioOnly === 'boolean') state.audioOnly = parsed.audioOnly;
-      if (typeof parsed.maxVolume === 'boolean') state.maxVolume = parsed.maxVolume;
       if (typeof parsed.sponsorSkip === 'boolean') state.sponsorSkip = parsed.sponsorSkip;
       if (typeof parsed.autoplay === 'boolean') state.autoplay = parsed.autoplay;
       if (parsed.loopMode) state.loopMode = parsed.loopMode;
@@ -86,7 +84,6 @@
         JSON.stringify({
           quality: state.quality,
           audioOnly: state.audioOnly,
-          maxVolume: state.maxVolume,
           sponsorSkip: state.sponsorSkip,
           autoplay: state.autoplay,
           loopMode: state.loopMode,
@@ -487,7 +484,8 @@
     // 1. CRITICAL FOR iOS: Start masterAudio synchronously inside user gesture / ended tick!
     state.wantPlay = true;
     playerSpinner.classList.remove('hidden');
-    applyMaxVolume();
+    masterAudio.muted = false;
+    try { masterAudio.volume = 1.0; } catch (_) {}
     masterAudio.playbackRate = state.playbackRate;
     masterAudio.dataset.proxyTried = '0';
     masterAudio.src = streamUrl(item.id, 'audio');
@@ -1049,7 +1047,7 @@
     if (!state.current) return;
     if (masterAudio.paused) {
       state.wantPlay = true;
-      applyMaxVolume();
+      masterAudio.muted = false;
       masterAudio.play().catch(() => {});
     } else {
       state.wantPlay = false;
@@ -1180,42 +1178,6 @@
       }
     } catch (_) {
       showToast('Hãy mở video trước khi bật Hình trong hình');
-    }
-  });
-
-  function applyMaxVolume() {
-    masterAudio.muted = false;
-    try { masterAudio.volume = 1.0; } catch (_) {}
-    slaveVideo.muted = true;
-    try { slaveVideo.volume = 0; } catch (_) {}
-    if (
-      state.maxVolume &&
-      window.webkit &&
-      window.webkit.messageHandlers &&
-      window.webkit.messageHandlers.ytAudio
-    ) {
-      try {
-        window.webkit.messageHandlers.ytAudio.postMessage({ action: 'maxVolume' });
-      } catch (_) {}
-    }
-  }
-
-  function updateMaxVolUI() {
-    const btn = $('max-vol-btn');
-    if (!btn) return;
-    btn.classList.toggle('active', state.maxVolume);
-    btn.textContent = state.maxVolume ? '🔊 Max loa: Bật' : '🔊 Max loa: Tắt';
-  }
-
-  $('max-vol-btn').addEventListener('click', () => {
-    state.maxVolume = !state.maxVolume;
-    saveState(false);
-    updateMaxVolUI();
-    if (state.maxVolume) {
-      applyMaxVolume();
-      showToast('🔊 Đã bật tự động âm lượng tối đa 100%');
-    } else {
-      showToast('Đã tắt tự động max loa (dùng nút âm lượng iPhone)');
     }
   });
 
@@ -2286,10 +2248,8 @@
     $('quality-btn').textContent = `${state.quality}p`;
     $('autoplay-toggle').checked = state.autoplay;
     updateLoopUI();
-    updateMaxVolUI();
     updateSponsorBtnUI();
     updateAudioModeUI();
-    if (state.maxVolume) applyMaxVolume();
 
     if (!isStandaloneMode() && !window.__NATIVE_IOS__) {
       $('install-btn').classList.remove('hidden');

@@ -1,19 +1,12 @@
 import AVFoundation
-import MediaPlayer
 import SafariServices
 import UIKit
 import WebKit
 
-final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler {
+final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate {
   private var webView: WKWebView!
   private let engine = YouTubeLocalEngine()
   private var server: LocalHTTPServer!
-  private let volumeView: MPVolumeView = {
-    let v = MPVolumeView(frame: CGRect(x: -1000, y: -1000, width: 100, height: 40))
-    v.alpha = 0.01
-    v.isUserInteractionEnabled = false
-    return v
-  }()
 
   override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -26,7 +19,6 @@ final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate
     cfg.allowsInlineMediaPlayback = true
     cfg.allowsPictureInPictureMediaPlayback = true
     cfg.mediaTypesRequiringUserActionForPlayback = []
-    cfg.userContentController.add(self, name: "ytAudio")
 
     let inject = WKUserScript(
       source: "window.__NATIVE_IOS__ = true;",
@@ -46,7 +38,6 @@ final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate
     webView.uiDelegate = self
     webView.navigationDelegate = self
     view.addSubview(webView)
-    view.addSubview(volumeView)
 
     server = LocalHTTPServer { [weak self] req in
       guard let self else { return LocalHTTPResponse.json(["detail": "stopped"], status: 500) }
@@ -119,34 +110,6 @@ final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate
   @objc private func onAudioShouldResume() {
     DispatchQueue.main.async { [weak self] in
       self?.webView?.evaluateJavaScript("window.__onNativeForeground && window.__onNativeForeground();", completionHandler: nil)
-    }
-  }
-
-  func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-    guard message.name == "ytAudio",
-          let body = message.body as? [String: Any],
-          let action = body["action"] as? String
-    else { return }
-    if action == "maxVolume" {
-      setMaxSystemVolume()
-    }
-  }
-
-  private func setMaxSystemVolume() {
-    let session = AVAudioSession.sharedInstance()
-    if session.category != .playback || session.mode != .moviePlayback {
-      try? session.setCategory(.playback, mode: .moviePlayback, options: [])
-      try? session.setActive(true)
-    }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
-      guard let self else { return }
-      self.volumeView.layoutIfNeeded()
-      if let slider = self.volumeView.subviews.first(where: { $0 is UISlider }) as? UISlider {
-        if slider.value < 0.99 {
-          slider.setValue(1.0, animated: false)
-          slider.sendActions(for: .touchUpInside)
-        }
-      }
     }
   }
 

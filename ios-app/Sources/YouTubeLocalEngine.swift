@@ -315,6 +315,19 @@ final class YouTubeLocalEngine {
     }
   }
 
+  // MARK: - Native Boost Player Direct Resolver
+
+  func resolveAudioStream(videoId: String) async -> (directAudio: String, hlsAudio: String, hlsMaster: String, isLive: Bool, duration: Double) {
+    let p = await fetchPlayer(videoId: videoId)
+    return (
+      directAudio: p["directAudioUrl"] as? String ?? "",
+      hlsAudio: p["hlsAudioUrl"] as? String ?? "",
+      hlsMaster: p["hlsUrl"] as? String ?? "",
+      isLive: p["isLive"] as? Bool ?? false,
+      duration: Double(p["durationSeconds"] as? Int ?? 0)
+    )
+  }
+
   // MARK: - Media Stream Handler (302 Native HLS / Direct CDN + 206 Range Proxy Fallback)
 
   private func pickURLFromMap(_ map: [String: String]?, desiredQ: Int) -> String? {

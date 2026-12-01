@@ -3,9 +3,10 @@ import SafariServices
 import UIKit
 import WebKit
 
-final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate {
+final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler {
   private var webView: WKWebView!
   private let engine = YouTubeLocalEngine()
+  private let nativeAudio = NativeBoostAudioPlayer()
   private var server: LocalHTTPServer!
 
   override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
@@ -19,13 +20,28 @@ final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate
     cfg.allowsInlineMediaPlayback = true
     cfg.allowsPictureInPictureMediaPlayback = true
     cfg.mediaTypesRequiringUserActionForPlayback = []
+    cfg.userContentController.add(self, name: "ytPlayer")
 
     let inject = WKUserScript(
-      source: "window.__NATIVE_IOS__ = true;",
+      source: "window.__NATIVE_IOS__ = true; window.__NATIVE_BOOST_AUDIO__ = true;",
       injectionTime: .atDocumentStart,
       forMainFrameOnly: true
     )
     cfg.userContentController.addUserScript(inject)
+
+    nativeAudio.resolveAudio = { [weak self] vid in
+      guard let self else { return ("", "", "", false, 0) }
+      return await self.engine.resolveAudioStream(videoId: vid)
+    }
+    nativeAudio.onEvent = { [weak self] payload in
+      guard let self,
+            let data = try? JSONSerialization.data(withJSONObject: payload),
+            let json = String(data: data, encoding: .utf8)
+      else { return }
+      DispatchQueue.main.async {
+        self.webView?.evaluateJavaScript("window.__nativeAudioEvent && window.__nativeAudioEvent(\(json));", completionHandler: nil)
+      }
+    }
 
     webView = WKWebView(frame: view.bounds, configuration: cfg)
     webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -104,12 +120,60 @@ final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate
       try? session.setCategory(.playback, mode: .moviePlayback, options: [])
       try? session.setActive(true)
     }
+    nativeAudio.resumeIfWanted()
     webView?.evaluateJavaScript("window.__onNativeForeground && window.__onNativeForeground();", completionHandler: nil)
   }
 
   @objc private func onAudioShouldResume() {
     DispatchQueue.main.async { [weak self] in
+      self?.nativeAudio.resumeIfWanted()
       self?.webView?.evaluateJavaScript("window.__onNativeForeground && window.__onNativeForeground();", completionHandler: nil)
+    }
+  }
+
+  func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+    guard message.name == "ytPlayer",
+          let body = message.body as? [String: Any],
+          let action = body["action"] as? String
+    else { return }
+
+    switch action {
+    case "load":
+      let vid = body["videoId"] as? String ?? ""
+      let url = body["url"] as? String
+      let resumeAt = body["resumeAt"] as? Double ?? 0
+      if let rate = body["rate"] as? Double {
+        nativeAudio.setRate(Float(rate))
+      }
+      if let boost = body["boost"] as? Double {
+        nativeAudio.setBoost(Float(boost))
+      }
+      nativeAudio.load(videoId: vid, directUrl: url, resumeAt: resumeAt)
+    case "play":
+      nativeAudio.play()
+    case "pause":
+      nativeAudio.pause()
+    case "stop":
+      nativeAudio.stop()
+    case "seek":
+      if let sec = body["time"] as? Double {
+        nativeAudio.seek(to: sec)
+      }
+    case "rate":
+      if let r = body["rate"] as? Double {
+        nativeAudio.setRate(Float(r))
+      }
+    case "boost":
+      if let g = body["boost"] as? Double {
+        nativeAudio.setBoost(Float(g))
+      }
+    case "meta":
+      let title = body["title"] as? String ?? ""
+      let artist = body["artist"] as? String ?? ""
+      let artwork = body["artwork"] as? String ?? ""
+      nativeAudio.updateMetadata(title: title, artist: artist, artworkUrl: artwork)
+    default:
+      break
     }
   }
 

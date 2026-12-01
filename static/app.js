@@ -3,7 +3,150 @@
 
   const $ = (id) => document.getElementById(id);
 
-  const masterAudio = $('master-audio');
+  function createNativeAudioProxy() {
+    const listeners = {};
+    let _src = '';
+    let _currentTime = 0;
+    let _duration = 0;
+    let _bufferedEnd = 0;
+    let _paused = true;
+    let _seeking = false;
+    let _rate = 1;
+    let _readyState = 0;
+    let _error = null;
+
+    const post = (payload) => {
+      try {
+        window.webkit.messageHandlers.ytPlayer.postMessage(payload);
+      } catch (_) {}
+    };
+
+    const emit = (type) => {
+      const list = listeners[type];
+      if (!list || !list.length) return;
+      const snapshot = list.slice();
+      for (const entry of snapshot) {
+        if (entry.once) {
+          const idx = list.indexOf(entry);
+          if (idx !== -1) list.splice(idx, 1);
+        }
+        try { entry.fn({ type }); } catch (_) {}
+      }
+    };
+
+    window.__nativeAudioEvent = (evt) => {
+      if (!evt || !evt.type) return;
+      if (typeof evt.currentTime === 'number' && Number.isFinite(evt.currentTime)) _currentTime = evt.currentTime;
+      if (typeof evt.duration === 'number' && Number.isFinite(evt.duration) && evt.duration > 0) _duration = evt.duration;
+      if (typeof evt.bufferedEnd === 'number' && Number.isFinite(evt.bufferedEnd)) _bufferedEnd = evt.bufferedEnd;
+      if (typeof evt.paused === 'boolean') _paused = evt.paused;
+      if (typeof evt.readyState === 'number') _readyState = evt.readyState;
+
+      if (evt.type === 'remoteNext') {
+        playNext(false);
+        return;
+      }
+      if (evt.type === 'remotePrev') {
+        playPrevious();
+        return;
+      }
+      if (evt.type === 'playing') {
+        _paused = false;
+        _seeking = false;
+        _error = null;
+        state.wantPlay = true;
+      } else if (evt.type === 'pause') {
+        _paused = true;
+        state.wantPlay = false;
+      } else if (evt.type === 'seeked') {
+        _seeking = false;
+      } else if (evt.type === 'error') {
+        _error = { code: 4 };
+      }
+      emit(evt.type);
+    };
+
+    return {
+      dataset: {},
+      get src() { return _src; },
+      set src(val) {
+        _src = String(val || '');
+        _currentTime = 0;
+        _duration = 0;
+        _bufferedEnd = 0;
+        _seeking = false;
+        _error = null;
+        if (!_src) {
+          _paused = true;
+          post({ action: 'stop' });
+          return;
+        }
+        const m = _src.match(/\/api\/stream\/([^/?]+)/);
+        const videoId = m ? decodeURIComponent(m[1]) : (state.current ? state.current.id : '');
+        const directUrl = _src.startsWith('http') ? _src : null;
+        _paused = false;
+        post({ action: 'load', videoId, url: directUrl, rate: _rate, boost: state.audioBoost });
+      },
+      get currentTime() { return _currentTime; },
+      set currentTime(sec) {
+        const t = Number(sec);
+        if (!Number.isFinite(t)) return;
+        _currentTime = Math.max(0, t);
+        _seeking = true;
+        post({ action: 'seek', time: _currentTime });
+      },
+      get duration() { return _duration; },
+      get paused() { return _paused; },
+      get seeking() { return _seeking; },
+      get playbackRate() { return _rate; },
+      set playbackRate(r) {
+        const nr = Number(r) || 1;
+        _rate = nr;
+        post({ action: 'rate', rate: nr });
+        emit('ratechange');
+      },
+      get volume() { return 1; },
+      set volume(_) {},
+      get muted() { return false; },
+      set muted(_) {},
+      get readyState() { return _readyState; },
+      get error() { return _error; },
+      get buffered() {
+        return {
+          length: _bufferedEnd > 0 ? 1 : 0,
+          start: () => 0,
+          end: () => _bufferedEnd
+        };
+      },
+      play() {
+        _paused = false;
+        post({ action: 'play' });
+        return Promise.resolve();
+      },
+      pause() {
+        _paused = true;
+        post({ action: 'pause' });
+      },
+      load() {},
+      removeAttribute(name) {
+        if (name === 'src') {
+          _src = '';
+          _paused = true;
+          post({ action: 'stop' });
+        }
+      },
+      addEventListener(type, fn, opts) {
+        if (!listeners[type]) listeners[type] = [];
+        listeners[type].push({ fn, once: Boolean(opts && opts.once) });
+      },
+      removeEventListener(type, fn) {
+        if (!listeners[type]) return;
+        listeners[type] = listeners[type].filter((x) => x.fn !== fn);
+      }
+    };
+  }
+
+  const masterAudio = window.__NATIVE_BOOST_AUDIO__ ? createNativeAudioProxy() : $('master-audio');
   const slaveVideo = $('slave-video');
   const watchSheet = $('watch-sheet');
   const playerStage = $('player-stage');
@@ -30,6 +173,7 @@
     quality: 720,
     playbackRate: 1,
     audioOnly: false,
+    audioBoost: 4.2,      // Real-time CoreAudio DSP boost: 1.0 (Gốc), 1.9 (Vừa), 3.0 (Rất to), 4.2 (Cực đại)
     sponsorSkip: true,
     autoplay: true,
     loopMode: 'off',      // 'off' | 'all' | 'one'
@@ -68,6 +212,7 @@
       const parsed = JSON.parse(raw);
       if (parsed.quality) state.quality = parsed.quality;
       if (typeof parsed.audioOnly === 'boolean') state.audioOnly = parsed.audioOnly;
+      if (typeof parsed.audioBoost === 'number' && parsed.audioBoost >= 1) state.audioBoost = parsed.audioBoost;
       if (typeof parsed.sponsorSkip === 'boolean') state.sponsorSkip = parsed.sponsorSkip;
       if (typeof parsed.autoplay === 'boolean') state.autoplay = parsed.autoplay;
       if (parsed.loopMode) state.loopMode = parsed.loopMode;
@@ -84,6 +229,7 @@
         JSON.stringify({
           quality: state.quality,
           audioOnly: state.audioOnly,
+          audioBoost: state.audioBoost,
           sponsorSkip: state.sponsorSkip,
           autoplay: state.autoplay,
           loopMode: state.loopMode,
@@ -362,7 +508,18 @@
   }
 
   function updateMediaSession() {
-    if (!('mediaSession' in navigator) || !state.current) return;
+    if (!state.current) return;
+    if (window.__NATIVE_BOOST_AUDIO__ && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ytPlayer) {
+      try {
+        window.webkit.messageHandlers.ytPlayer.postMessage({
+          action: 'meta',
+          title: state.current.title || 'YouTube Fake',
+          artist: state.current.channel || 'YouTube Fake',
+          artwork: `https://i.ytimg.com/vi/${state.current.id}/hqdefault.jpg`
+        });
+      } catch (_) {}
+    }
+    if (!('mediaSession' in navigator)) return;
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: state.current.title || 'YouTube',
@@ -698,7 +855,7 @@
 
   masterAudio.addEventListener('error', () => {
     if (!state.current) return;
-    if (window.__NATIVE_IOS__ && masterAudio.dataset.proxyTried !== '1') {
+    if (!window.__NATIVE_BOOST_AUDIO__ && window.__NATIVE_IOS__ && masterAudio.dataset.proxyTried !== '1') {
       const resumePos = Number.isFinite(masterAudio.currentTime) ? masterAudio.currentTime : 0;
       masterAudio.dataset.proxyTried = '1';
       masterAudio.src = streamUrl(state.current.id, 'audio', state.quality, true);
@@ -1179,6 +1336,45 @@
     } catch (_) {
       showToast('Hãy mở video trước khi bật Hình trong hình');
     }
+  });
+
+  const BOOST_LEVELS = [
+    { val: 1.0, label: '🔊 Khuếch đại: Gốc', toast: 'Âm thanh gốc 100% (tắt khuếch đại)' },
+    { val: 1.9, label: '🔊 Khuếch đại: Vừa', toast: '🔥 Khuếch đại âm thanh mức Vừa (+5 dB)' },
+    { val: 3.0, label: '🔥 Khuếch đại: Rất to', toast: '🔥 Khuếch đại âm thanh mức Rất to (+9 dB)' },
+    { val: 4.2, label: '🔥 Khuếch đại: Cực đại', toast: '🔥 Khuếch đại âm thanh Cực đại (+12 dB chống rè)' }
+  ];
+
+  function applyAudioBoost() {
+    if (window.__NATIVE_BOOST_AUDIO__ && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ytPlayer) {
+      try {
+        window.webkit.messageHandlers.ytPlayer.postMessage({ action: 'boost', boost: state.audioBoost });
+      } catch (_) {}
+    }
+  }
+
+  function updateBoostBtnUI() {
+    const btn = $('boost-btn');
+    if (!btn) return;
+    if (!window.__NATIVE_BOOST_AUDIO__) {
+      btn.classList.add('hidden');
+      return;
+    }
+    const found = BOOST_LEVELS.reduce((best, cur) =>
+      Math.abs(cur.val - state.audioBoost) < Math.abs(best.val - state.audioBoost) ? cur : best
+    );
+    btn.textContent = found.label;
+    btn.classList.toggle('active', found.val > 1.05);
+  }
+
+  $('boost-btn').addEventListener('click', () => {
+    const idx = BOOST_LEVELS.findIndex((x) => Math.abs(x.val - state.audioBoost) < 0.25);
+    const next = BOOST_LEVELS[(idx + 1) % BOOST_LEVELS.length];
+    state.audioBoost = next.val;
+    saveState(false);
+    updateBoostBtnUI();
+    applyAudioBoost();
+    showToast(next.toast);
   });
 
   function updateSponsorBtnUI() {
@@ -2248,6 +2444,8 @@
     $('quality-btn').textContent = `${state.quality}p`;
     $('autoplay-toggle').checked = state.autoplay;
     updateLoopUI();
+    updateBoostBtnUI();
+    applyAudioBoost();
     updateSponsorBtnUI();
     updateAudioModeUI();
 

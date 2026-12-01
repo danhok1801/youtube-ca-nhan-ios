@@ -6,6 +6,7 @@
   function createNativeAudioProxy() {
     const listeners = {};
     let _src = '';
+    let _activeVideoId = '';
     let _currentTime = 0;
     let _duration = 0;
     let _bufferedEnd = 0;
@@ -36,12 +37,6 @@
 
     window.__nativeAudioEvent = (evt) => {
       if (!evt || !evt.type) return;
-      if (typeof evt.currentTime === 'number' && Number.isFinite(evt.currentTime)) _currentTime = evt.currentTime;
-      if (typeof evt.duration === 'number' && Number.isFinite(evt.duration) && evt.duration > 0) _duration = evt.duration;
-      if (typeof evt.bufferedEnd === 'number' && Number.isFinite(evt.bufferedEnd)) _bufferedEnd = evt.bufferedEnd;
-      if (typeof evt.paused === 'boolean') _paused = evt.paused;
-      if (typeof evt.readyState === 'number') _readyState = evt.readyState;
-
       if (evt.type === 'remoteNext') {
         playNext(false);
         return;
@@ -50,6 +45,20 @@
         playPrevious();
         return;
       }
+      // Drop stale events belonging to a previous video so old duration/position never leaks
+      if (evt.videoId && _activeVideoId && evt.videoId !== _activeVideoId) {
+        return;
+      }
+      if (typeof evt.currentTime === 'number' && Number.isFinite(evt.currentTime)) _currentTime = evt.currentTime;
+      if (typeof evt.duration === 'number' && Number.isFinite(evt.duration) && evt.duration > 0) {
+        _duration = evt.duration;
+      } else if (evt.type === 'waiting' && _duration === 0) {
+        _duration = 0;
+      }
+      if (typeof evt.bufferedEnd === 'number' && Number.isFinite(evt.bufferedEnd)) _bufferedEnd = evt.bufferedEnd;
+      if (typeof evt.paused === 'boolean') _paused = evt.paused;
+      if (typeof evt.readyState === 'number') _readyState = evt.readyState;
+
       if (evt.type === 'playing') {
         _paused = false;
         _seeking = false;
@@ -77,12 +86,14 @@
         _seeking = false;
         _error = null;
         if (!_src) {
+          _activeVideoId = '';
           _paused = true;
           post({ action: 'stop' });
           return;
         }
         const m = _src.match(/\/api\/stream\/([^/?]+)/);
         const videoId = m ? decodeURIComponent(m[1]) : (state.current ? state.current.id : '');
+        _activeVideoId = videoId;
         const directUrl = _src.startsWith('http') ? _src : null;
         _paused = false;
         post({ action: 'load', videoId, url: directUrl, rate: _rate, boost: state.audioBoost });
@@ -630,10 +641,16 @@
       description: ''
     };
     state.prefetchedId = null;
+    state.isScrubbing = false;
+    progressWrap.classList.remove('scrubbing');
     lastSkippedEnd = -1;
     renderSponsorMarkers();
     setProgressVisual(0);
     progressBuffer.style.width = '0%';
+    scrubBubble.textContent = '0:00';
+    timeDisplay.textContent = item.isLive
+      ? '🔴 TRỰC TIẾP'
+      : `0:00 / ${fmtTime(item.durationSeconds || 0)}`;
 
     // Show Watch Sheet immediately (keep minimized if auto-next happened while minimized/locked)
     watchSheet.classList.remove('hidden');
@@ -697,6 +714,16 @@
         }
 
         renderWatchMeta();
+        if (!state.isScrubbing) {
+          const effDur = masterAudio.duration || detail.durationSeconds || 0;
+          const effCur = masterAudio.currentTime || 0;
+          if (detail.isLive) {
+            timeDisplay.textContent = '🔴 TRỰC TIẾP';
+          } else if (effDur > 0) {
+            setProgressVisual((effCur / effDur) * 100);
+            timeDisplay.textContent = `${fmtTime(effCur)} / ${fmtTime(effDur)}`;
+          }
+        }
         renderSponsorMarkers();
         renderRelatedAndQueue();
         updateMediaSession();
@@ -804,6 +831,19 @@
   // -------------------------------------------------------------------------
   // Audio / Video Events, Drift Correction & Lock-Screen Transitions
   // -------------------------------------------------------------------------
+
+  masterAudio.addEventListener('loadedmetadata', () => {
+    const dur = masterAudio.duration || (state.current && state.current.durationSeconds) || 0;
+    const cur = masterAudio.currentTime || 0;
+    if (dur > 0 && !state.isScrubbing) {
+      setProgressVisual((cur / dur) * 100);
+      timeDisplay.textContent = `${fmtTime(cur)} / ${fmtTime(dur)}`;
+    } else if (state.current && state.current.isLive) {
+      timeDisplay.textContent = '🔴 TRỰC TIẾP';
+    }
+    renderSponsorMarkers();
+    updatePositionState();
+  });
 
   masterAudio.addEventListener('playing', () => {
     playerSpinner.classList.add('hidden');

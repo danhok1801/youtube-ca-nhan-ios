@@ -32,6 +32,7 @@ final class NativeBoostAudioPlayer {
   private var pendingSeekTime: Double? = nil
 
   private var currentVideoId: String = ""
+  private var resolvedDuration: Double = 0
   private var directAudioURL: String = ""
   private var fallbackHlsURL: String = ""
   private var fallbackTier: Int = 0  // 0 = .m4a + tap, 1 = directAudio no tap, 2 = hlsAudio no tap
@@ -210,10 +211,20 @@ final class NativeBoostAudioPlayer {
     tapAttachedForGen = -1
     pendingSeekTime = resumeAt > 0.5 ? resumeAt : nil
     currentVideoId = videoId
+    resolvedDuration = 0
     directAudioURL = ""
     fallbackHlsURL = ""
     fallbackTier = 0
+    // Drop previous AVPlayerItem immediately so stale 52-min duration/currentTime never leaks into the new video
+    statusObs?.invalidate()
+    statusObs = nil
+    if let endObs = endObserver {
+      NotificationCenter.default.removeObserver(endObs)
+      endObserver = nil
+    }
+    currentTapContext = nil
     player.pause()
+    player.replaceCurrentItem(with: nil)
     emitState("waiting")
 
     Task { [weak self] in
@@ -221,10 +232,12 @@ final class NativeBoostAudioPlayer {
       var primaryDirect = directUrl ?? ""
       var hlsBackup = ""
       var isLive = false
+      var metaDuration: Double = 0
 
       if !videoId.isEmpty, let resolver = self.resolveAudio {
         let info = await resolver(videoId)
         isLive = info.isLive
+        metaDuration = info.duration
         if isLive {
           primaryDirect = !info.hlsMaster.isEmpty ? info.hlsMaster : info.hlsAudio
           hlsBackup = ""
@@ -236,6 +249,7 @@ final class NativeBoostAudioPlayer {
 
       await MainActor.run {
         guard gen == self.loadGen else { return }
+        self.resolvedDuration = isLive ? 0 : metaDuration
         self.directAudioURL = primaryDirect
         self.fallbackHlsURL = hlsBackup
 
@@ -500,6 +514,8 @@ final class NativeBoostAudioPlayer {
     wantPlay = false
     isSwitching = false
     pendingSeekTime = nil
+    currentVideoId = ""
+    resolvedDuration = 0
     player.pause()
     player.replaceCurrentItem(with: nil)
     currentTapContext = nil
@@ -542,9 +558,11 @@ final class NativeBoostAudioPlayer {
   }
 
   private func durationSeconds() -> Double {
-    guard let d = player.currentItem?.duration else { return 0 }
-    let s = CMTimeGetSeconds(d)
-    return s.isFinite && s > 0 ? s : 0
+    if let d = player.currentItem?.duration {
+      let s = CMTimeGetSeconds(d)
+      if s.isFinite && s > 0 { return s }
+    }
+    return resolvedDuration > 0 ? resolvedDuration : 0
   }
 
   private func bufferedEndSeconds() -> Double {
@@ -574,14 +592,18 @@ final class NativeBoostAudioPlayer {
 
   private func emitState(_ type: String) {
     let paused = !wantPlay
+    let cur = isSwitching ? 0 : currentTimeSeconds()
+    let dur = durationSeconds()
+    let buf = isSwitching ? 0 : bufferedEndSeconds()
     let payload: [String: Any] = [
       "type": type,
-      "currentTime": currentTimeSeconds(),
-      "duration": durationSeconds(),
-      "bufferedEnd": bufferedEndSeconds(),
+      "videoId": currentVideoId,
+      "currentTime": cur,
+      "duration": dur,
+      "bufferedEnd": buf,
       "paused": paused,
       "rate": Double(desiredRate),
-      "readyState": player.currentItem?.status == .readyToPlay ? 4 : 1
+      "readyState": (!isSwitching && player.currentItem?.status == .readyToPlay) ? 4 : 1
     ]
     onEvent?(payload)
   }

@@ -728,7 +728,14 @@ async def _extract_streams_innertube_fast(video_id: str) -> dict[str, Any] | Non
         for f in af
         if "audio/mp4" in str(f.get("mimeType", "")) and f.get("url")
     ]
-    m4a.sort(key=lambda f: int(f.get("bitrate") or 0), reverse=True)
+    def _audio_rank(f: dict[str, Any]) -> tuple[int, int, int]:
+        at = f.get("audioTrack") or {}
+        disp = str(at.get("displayName", "")).lower()
+        is_orig = bool(at.get("audioIsDefault")) or ("original" in disp) or ("gốc" in disp)
+        not_dub = not bool(at.get("isAutoDubbed"))
+        return (1 if is_orig else 0, 1 if not_dub else 0, int(f.get("bitrate") or 0))
+
+    m4a.sort(key=_audio_rank, reverse=True)
 
     videos: dict[int, dict[str, Any]] = {}
     for f in af:

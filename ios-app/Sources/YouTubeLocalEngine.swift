@@ -675,7 +675,7 @@ final class YouTubeLocalEngine {
     return String(line[start..<end])
   }
 
-  private func parseHLSManifest(_ manifestUrl: String) async -> (audioUrl: String, videoUrls: [String: String]) {
+  private func parseHLSManifest(_ manifestUrl: String, preferredTrackId: String = "") async -> (audioUrl: String, videoUrls: [String: String]) {
     guard let url = URL(string: manifestUrl) else { return ("", [:]) }
     var req = URLRequest(url: url, timeoutInterval: 10.0)
     req.setValue(visionUA, forHTTPHeaderField: "User-Agent")
@@ -687,7 +687,7 @@ final class YouTubeLocalEngine {
 
     let lines = text.components(separatedBy: .newlines)
     var bestAudio = ""
-    var bestAudioScore = -1
+    var bestAudioScore = Int.min
     var videoUrls: [String: String] = [:]
     var videoScores: [String: Int] = [:]
 
@@ -697,8 +697,21 @@ final class YouTubeLocalEngine {
       if line.hasPrefix("#EXT-X-MEDIA:") && line.contains("TYPE=AUDIO") {
         if let uri = extractQuotedAttr(line, key: "URI"), !uri.isEmpty {
           let gid = extractQuotedAttr(line, key: "GROUP-ID") ?? ""
+          let name = (extractQuotedAttr(line, key: "NAME") ?? "").lowercased()
+          let lang = (extractQuotedAttr(line, key: "LANGUAGE") ?? "").lowercased()
+          let contentId = extractQuotedAttr(line, key: "YT-EXT-AUDIO-CONTENT-ID") ?? ""
           let isDefault = line.contains("DEFAULT=YES")
-          let score = (isDefault ? 10 : 0) + (gid == "234" ? 5 : (gid == "233" ? 1 : 2))
+          let isOriginal = name.contains("original") || name.contains("gốc")
+          let isAutoDub = name.contains("dubbed-auto") || name.contains("auto-dub") || name.contains("dubbed")
+
+          var score = 0
+          if !preferredTrackId.isEmpty && contentId == preferredTrackId { score += 2000 }
+          if isOriginal { score += 1000 }
+          if isAutoDub { score -= 500 }
+          if isDefault { score += 200 }
+          if lang.hasPrefix("vi") && !isAutoDub { score += 50 }
+          score += (gid == "234" ? 20 : (gid == "233" ? 5 : 10))
+
           if score > bestAudioScore {
             bestAudioScore = score
             bestAudio = uri
@@ -781,26 +794,39 @@ final class YouTubeLocalEngine {
     }
   }
 
-  private func parsePlayerStreams(_ pData: [String: Any]) -> (audioUrl: String, videoUrls: [String: String], qualities: [Int], hls: String?) {
+  private func parsePlayerStreams(_ pData: [String: Any]) -> (audioUrl: String, defaultTrackId: String, videoUrls: [String: String], qualities: [Int], hls: String?) {
     let sd = pData["streamingData"] as? [String: Any] ?? [:]
     let af = sd["adaptiveFormats"] as? [[String: Any]] ?? []
     var audioUrl = ""
-    var bestBitrate = 0
+    var defaultTrackId = ""
+    var bestAudioScore = Int.min
     var videoUrls: [String: String] = [:]
     var qualities = Set<Int>()
 
     for f in af {
       guard let u = f["url"] as? String, let mime = f["mimeType"] as? String else { continue }
       let br = f["bitrate"] as? Int ?? 0
-      if mime.contains("audio/mp4") && br >= bestBitrate {
-        bestBitrate = br
-        audioUrl = u
+      if mime.contains("audio/mp4") {
+        let track = f["audioTrack"] as? [String: Any]
+        let isDef = track?["audioIsDefault"] as? Bool ?? false
+        let isAutoDub = track?["isAutoDubbed"] as? Bool ?? false
+        let disp = (track?["displayName"] as? String ?? "").lowercased()
+        let tid = track?["id"] as? String ?? ""
+        var score = br / 1000
+        if isDef { score += 2_000_000 }
+        if isAutoDub { score -= 1_000_000 }
+        if disp.contains("original") || disp.contains("gốc") { score += 500_000 }
+        if score > bestAudioScore {
+          bestAudioScore = score
+          audioUrl = u
+          defaultTrackId = tid
+        }
       } else if mime.contains("video/mp4") && mime.contains("avc1"), let h = f["height"] as? Int {
         qualities.insert(h)
         if videoUrls["\(h)"] == nil { videoUrls["\(h)"] = u }
       }
     }
-    return (audioUrl, videoUrls, qualities.sorted(), sd["hlsManifestUrl"] as? String)
+    return (audioUrl, defaultTrackId, videoUrls, qualities.sorted(), sd["hlsManifestUrl"] as? String)
   }
 
   private func fetchPlayer(videoId: String) async -> [String: Any] {
@@ -835,7 +861,7 @@ final class YouTubeLocalEngine {
       var hlsAudioUrl = ""
       var hlsVideoUrls: [String: String] = [:]
       if !isLive, let hls = parsed.hls, !hls.isEmpty {
-        let hlsParsed = await self.parseHLSManifest(hls)
+        let hlsParsed = await self.parseHLSManifest(hls, preferredTrackId: parsed.defaultTrackId)
         hlsAudioUrl = hlsParsed.audioUrl
         hlsVideoUrls = hlsParsed.videoUrls
       }

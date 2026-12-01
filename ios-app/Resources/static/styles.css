@@ -853,6 +853,39 @@ button {
   pointer-events: auto;
 }
 
+/* Floating Network Speed HUD (auto-shifts below top pills when controls visible) */
+.net-speed-hud {
+  position: absolute;
+  top: 10px;
+  right: max(10px, var(--safe-right));
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.58);
+  border: 0.5px solid rgba(255, 255, 255, 0.16);
+  color: #e8f5e9;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.1px;
+  z-index: 6;
+  transition: top 0.16s ease;
+}
+
+.player-controls.visible ~ .net-speed-hud {
+  top: 52px;
+}
+
+.net-speed-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #34d399;
+  flex-shrink: 0;
+}
+
 .player-top-row,
 .player-bottom-row {
   display: flex;

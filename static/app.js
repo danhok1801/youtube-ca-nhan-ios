@@ -174,6 +174,7 @@
     playbackRate: 1,
     audioOnly: false,
     audioBoost: 4.2,      // Real-time CoreAudio DSP boost: 1.0 (Gốc), 1.9 (Vừa), 3.0 (Rất to), 4.2 (Cực đại)
+    showNetSpeed: true,
     sponsorSkip: true,
     autoplay: true,
     loopMode: 'off',      // 'off' | 'all' | 'one'
@@ -213,6 +214,7 @@
       if (parsed.quality) state.quality = parsed.quality;
       if (typeof parsed.audioOnly === 'boolean') state.audioOnly = parsed.audioOnly;
       if (typeof parsed.audioBoost === 'number' && parsed.audioBoost >= 1) state.audioBoost = parsed.audioBoost;
+      if (typeof parsed.showNetSpeed === 'boolean') state.showNetSpeed = parsed.showNetSpeed;
       if (typeof parsed.sponsorSkip === 'boolean') state.sponsorSkip = parsed.sponsorSkip;
       if (typeof parsed.autoplay === 'boolean') state.autoplay = parsed.autoplay;
       if (parsed.loopMode) state.loopMode = parsed.loopMode;
@@ -230,6 +232,7 @@
           quality: state.quality,
           audioOnly: state.audioOnly,
           audioBoost: state.audioBoost,
+          showNetSpeed: state.showNetSpeed,
           sponsorSkip: state.sponsorSkip,
           autoplay: state.autoplay,
           loopMode: state.loopMode,
@@ -1169,6 +1172,7 @@
     watchSheet.classList.add('minimized');
     $('mini-bar').classList.remove('hidden');
     slaveVideo.pause();
+    syncNetSpeedUI();
   }
 
   function expandWatchSheet() {
@@ -1177,6 +1181,7 @@
     if (!state.audioOnly && !document.hidden) {
       attachAndSyncVideo(false);
     }
+    syncNetSpeedUI();
   }
 
   function closePlayer() {
@@ -1188,6 +1193,7 @@
     state.current = null;
     watchSheet.classList.add('hidden');
     updatePlayIcons(false);
+    syncNetSpeedUI();
   }
 
   $('minimize-btn').addEventListener('click', minimizeWatchSheet);
@@ -1375,6 +1381,55 @@
     updateBoostBtnUI();
     applyAudioBoost();
     showToast(next.toast);
+  });
+
+  function fmtNetSpeed(bps) {
+    const n = Number(bps) || 0;
+    if (n >= 1048576) return `↓ ${(n / 1048576).toFixed(1)} MB/s`;
+    if (n >= 1024) return `↓ ${Math.round(n / 1024)} KB/s`;
+    return `↓ ${Math.max(0, Math.round(n))} B/s`;
+  }
+
+  window.__onNetSpeed = (bps) => {
+    const el = $('net-speed-val');
+    if (el) el.textContent = fmtNetSpeed(bps);
+  };
+
+  function syncNetSpeedUI() {
+    const hud = $('net-speed-hud');
+    const btn = $('net-speed-btn');
+    if (btn) {
+      btn.classList.toggle('active', state.showNetSpeed);
+      btn.textContent = state.showNetSpeed ? '📶 Tốc độ: Hiện' : '📶 Tốc độ: Ẩn';
+    }
+    const activeWatch = Boolean(state.current && !watchSheet.classList.contains('minimized') && !watchSheet.classList.contains('hidden'));
+    const show = state.showNetSpeed && activeWatch;
+    if (hud) hud.classList.toggle('hidden', !show);
+
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ytPlayer) {
+      try {
+        window.webkit.messageHandlers.ytPlayer.postMessage({
+          action: 'netSpeed',
+          enabled: show && !document.hidden
+        });
+      } catch (_) {}
+    } else if (show && navigator.connection && typeof navigator.connection.downlink === 'number') {
+      const el = $('net-speed-val');
+      if (el) el.textContent = `↓ ${(navigator.connection.downlink / 8).toFixed(1)} MB/s`;
+    }
+  }
+
+  function toggleNetSpeed() {
+    state.showNetSpeed = !state.showNetSpeed;
+    saveState(false);
+    syncNetSpeedUI();
+    showToast(state.showNetSpeed ? '📶 Đã hiện tốc độ mạng trên khung xem' : 'Đã ẩn tốc độ mạng (bấm 📶 Tốc độ để hiện lại)');
+  }
+
+  $('net-speed-btn').addEventListener('click', toggleNetSpeed);
+  $('net-speed-hud').addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleNetSpeed();
   });
 
   function updateSponsorBtnUI() {
@@ -2446,6 +2501,7 @@
     updateLoopUI();
     updateBoostBtnUI();
     applyAudioBoost();
+    syncNetSpeedUI();
     updateSponsorBtnUI();
     updateAudioModeUI();
 

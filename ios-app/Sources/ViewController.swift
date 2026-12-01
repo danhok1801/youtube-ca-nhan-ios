@@ -7,6 +7,8 @@ final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate
   private var webView: WKWebView!
   private let engine = YouTubeLocalEngine()
   private let nativeAudio = NativeBoostAudioPlayer()
+  private let netMonitor = NetworkSpeedMonitor()
+  private var netSpeedWanted = false
   private var server: LocalHTTPServer!
 
   override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
@@ -41,6 +43,9 @@ final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate
       DispatchQueue.main.async {
         self.webView?.evaluateJavaScript("window.__nativeAudioEvent && window.__nativeAudioEvent(\(json));", completionHandler: nil)
       }
+    }
+    netMonitor.onSpeed = { [weak self] bps in
+      self?.webView?.evaluateJavaScript("window.__onNetSpeed && window.__onNetSpeed(\(Int(bps)));", completionHandler: nil)
     }
 
     webView = WKWebView(frame: view.bounds, configuration: cfg)
@@ -83,6 +88,12 @@ final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate
       name: Notification.Name("ytAudioShouldResume"),
       object: nil
     )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(onBackground),
+      name: UIApplication.didEnterBackgroundNotification,
+      object: nil
+    )
   }
 
   override func viewSafeAreaInsetsDidChange() {
@@ -122,7 +133,12 @@ final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate
       try? session.setActive(true)
     }
     nativeAudio.resumeIfWanted()
+    if netSpeedWanted { netMonitor.start() }
     webView?.evaluateJavaScript("window.__onNativeForeground && window.__onNativeForeground();", completionHandler: nil)
+  }
+
+  @objc private func onBackground() {
+    netMonitor.stop()
   }
 
   @objc private func onAudioShouldResume() {
@@ -173,6 +189,14 @@ final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate
       let artist = body["artist"] as? String ?? ""
       let artwork = body["artwork"] as? String ?? ""
       nativeAudio.updateMetadata(title: title, artist: artist, artworkUrl: artwork)
+    case "netSpeed":
+      let enabled = body["enabled"] as? Bool ?? false
+      netSpeedWanted = enabled
+      if enabled {
+        netMonitor.start()
+      } else {
+        netMonitor.stop()
+      }
     default:
       break
     }

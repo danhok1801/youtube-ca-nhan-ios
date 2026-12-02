@@ -51,6 +51,7 @@ final class LocalHTTPServer {
   private let queue = DispatchQueue(label: "yt.local.http", qos: .userInitiated)
   private var listener: NWListener?
   private(set) var port: UInt16 = 0
+  private var pendingReady: [(UInt16) -> Void] = []
   private let handler: (LocalHTTPRequest) async -> LocalHTTPResponse
 
   init(handler: @escaping (LocalHTTPRequest) async -> LocalHTTPResponse) {
@@ -58,11 +59,31 @@ final class LocalHTTPServer {
   }
 
   func start(onReady: @escaping (UInt16) -> Void) {
-    if let listener, listener.state == .ready, port > 0 {
-      DispatchQueue.main.async { onReady(self.port) }
-      return
+    queue.async { [weak self] in
+      self?.startOnQueue(onReady: onReady)
+    }
+  }
+
+  private func startOnQueue(onReady: @escaping (UInt16) -> Void) {
+    if let listener = self.listener {
+      switch listener.state {
+      case .ready:
+        let currentPort = self.port > 0 ? self.port : (listener.port?.rawValue ?? 0)
+        if currentPort > 0 {
+          self.port = currentPort
+          DispatchQueue.main.async { onReady(currentPort) }
+          return
+        }
+      case .setup, .waiting:
+        self.pendingReady.append(onReady)
+        return
+      default:
+        break
+      }
     }
     listener?.cancel()
+    listener = nil
+    pendingReady.append(onReady)
 
     let params = NWParameters.tcp
     params.allowLocalEndpointReuse = true
@@ -72,18 +93,21 @@ final class LocalHTTPServer {
     do {
       let l = try NWListener(using: params)
       self.listener = l
-      var notified = false
-      l.stateUpdateHandler = { [weak self] state in
-        guard let self else { return }
+      var didReachReady = false
+      l.stateUpdateHandler = { [weak self, weak l] state in
+        guard let self, let l, self.listener === l else { return }
         if case .ready = state, let p = l.port?.rawValue, p > 0 {
+          didReachReady = true
           self.port = p
-          if !notified {
-            notified = true
-            DispatchQueue.main.async { onReady(p) }
+          let callbacks = self.pendingReady
+          self.pendingReady.removeAll()
+          if !callbacks.isEmpty {
+            DispatchQueue.main.async {
+              for cb in callbacks { cb(p) }
+            }
           }
-        } else if case .failed = state, !notified {
-          notified = true
-          self.startEphemeral(onReady: onReady)
+        } else if case .failed = state, !didReachReady {
+          self.startEphemeral()
         }
       }
       l.newConnectionHandler = { [weak self] conn in
@@ -91,45 +115,63 @@ final class LocalHTTPServer {
       }
       l.start(queue: queue)
     } catch {
-      startEphemeral(onReady: onReady)
+      startEphemeral()
     }
   }
 
-  private func startEphemeral(onReady: @escaping (UInt16) -> Void) {
+  private func startEphemeral() {
     listener?.cancel()
+    listener = nil
     let params = NWParameters.tcp
     params.allowLocalEndpointReuse = true
     params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
     if let l = try? NWListener(using: params) {
       self.listener = l
-      var notified = false
-      l.stateUpdateHandler = { [weak self] state in
-        guard let self else { return }
+      l.stateUpdateHandler = { [weak self, weak l] state in
+        guard let self, let l, self.listener === l else { return }
         if case .ready = state, let p = l.port?.rawValue, p > 0 {
           self.port = p
-          if !notified {
-            notified = true
-            DispatchQueue.main.async { onReady(p) }
+          let callbacks = self.pendingReady
+          self.pendingReady.removeAll()
+          if !callbacks.isEmpty {
+            DispatchQueue.main.async {
+              for cb in callbacks { cb(p) }
+            }
           }
+        } else if case .failed = state {
+          self.pendingReady.removeAll()
         }
       }
       l.newConnectionHandler = { [weak self] conn in
         self?.accept(conn)
       }
       l.start(queue: queue)
+    } else {
+      pendingReady.removeAll()
     }
   }
 
-  func ensureRunning() {
-    if let l = listener {
-      switch l.state {
-      case .ready, .setup, .waiting:
-        return
-      default:
-        break
+  func ensureRunning(onReady: @escaping (UInt16) -> Void = { _ in }) {
+    queue.async { [weak self] in
+      guard let self else { return }
+      if let l = self.listener {
+        switch l.state {
+        case .ready:
+          let currentPort = self.port > 0 ? self.port : (l.port?.rawValue ?? 0)
+          if currentPort > 0 {
+            self.port = currentPort
+            DispatchQueue.main.async { onReady(currentPort) }
+            return
+          }
+        case .setup, .waiting:
+          self.pendingReady.append(onReady)
+          return
+        default:
+          break
+        }
       }
+      self.startOnQueue(onReady: onReady)
     }
-    start { _ in }
   }
 
   private func accept(_ conn: NWConnection) {

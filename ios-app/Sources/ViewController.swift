@@ -10,6 +10,7 @@ final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate
   private let netMonitor = NetworkSpeedMonitor()
   private var netSpeedWanted = false
   private var server: LocalHTTPServer!
+  private var activeServerPort: UInt16 = 0
 
   override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -66,6 +67,7 @@ final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate
     }
     server.start { [weak self] port in
       guard let self, let url = URL(string: "http://127.0.0.1:\(port)/") else { return }
+      self.activeServerPort = port
       self.nativeAudio.localPort = Int(port)
       self.webView.load(URLRequest(url: url))
     }
@@ -126,7 +128,15 @@ final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate
   }
 
   @objc private func onForeground() {
-    server?.ensureRunning()
+    server?.ensureRunning { [weak self] port in
+      guard let self else { return }
+      self.nativeAudio.localPort = Int(port)
+      if self.activeServerPort != 0 && port != self.activeServerPort,
+         let url = URL(string: "http://127.0.0.1:\(port)/") {
+        self.activeServerPort = port
+        self.webView?.load(URLRequest(url: url))
+      }
+    }
     let session = AVAudioSession.sharedInstance()
     if session.category != .playback || session.mode != .moviePlayback {
       try? session.setCategory(.playback, mode: .moviePlayback, options: [])

@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 
 final class NetworkSpeedMonitor {
+  private let queue = DispatchQueue(label: "yt.net.speed", qos: .utility)
   private var timer: DispatchSourceTimer?
   private var prevBytes: [String: UInt32] = [:]
   private var lastSampleTime: CFAbsoluteTime = 0
@@ -10,32 +11,38 @@ final class NetworkSpeedMonitor {
   var onSpeed: ((Double) -> Void)?
 
   func start() {
-    guard !isRunning else { return }
-    isRunning = true
-    prevBytes = sampleInterfaceBytes()
-    lastSampleTime = CFAbsoluteTimeGetCurrent()
+    queue.async { [weak self] in
+      guard let self, !self.isRunning else { return }
+      self.isRunning = true
+      self.prevBytes = self.sampleInterfaceBytes()
+      self.lastSampleTime = CFAbsoluteTimeGetCurrent()
 
-    let t = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-    t.schedule(deadline: .now() + 1.0, repeating: 1.0)
-    t.setEventHandler { [weak self] in
-      self?.tick()
+      let t = DispatchSource.makeTimerSource(queue: self.queue)
+      t.schedule(deadline: .now() + 1.0, repeating: 1.0)
+      t.setEventHandler { [weak self] in
+        self?.tick()
+      }
+      self.timer = t
+      t.resume()
     }
-    timer = t
-    t.resume()
   }
 
   func stop() {
-    isRunning = false
-    timer?.cancel()
-    timer = nil
-    prevBytes.removeAll()
+    queue.async { [weak self] in
+      guard let self else { return }
+      self.isRunning = false
+      self.timer?.cancel()
+      self.timer = nil
+      self.prevBytes.removeAll()
+    }
   }
 
   deinit {
-    stop()
+    timer?.cancel()
   }
 
   private func tick() {
+    guard isRunning else { return }
     let now = CFAbsoluteTimeGetCurrent()
     let dt = max(0.2, now - lastSampleTime)
     lastSampleTime = now

@@ -9,9 +9,15 @@ private actor EngineStore {
   var visitorData: String = ""
   var visitorExpires: TimeInterval = 0
 
-  private var dataDir: URL {
-    let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+  private let maxCacheEntries = 80
+
+  private var dataDirURL: URL {
+    FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
       .appendingPathComponent("YouTubeCaNhan", isDirectory: true)
+  }
+
+  private var dataDir: URL {
+    let base = dataDirURL
     try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
     return base
   }
@@ -24,25 +30,67 @@ private actor EngineStore {
     return obj
   }
 
-  func writeJSON(_ name: String, dict: [String: Any]) {
-    let url = dataDir.appendingPathComponent(name)
-    if let data = try? JSONSerialization.data(withJSONObject: dict) {
-      try? data.write(to: url, options: .atomic)
+  func writeJSON(_ name: String, dict: [String: Any]) throws {
+    let dir = dataDirURL
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    guard JSONSerialization.isValidJSONObject(dict) else {
+      throw NSError(
+        domain: "YouTubeLocalEngine",
+        code: 1,
+        userInfo: [NSLocalizedDescriptionKey: "Invalid JSON object for \(name)"]
+      )
+    }
+    let url = dir.appendingPathComponent(name)
+    let data = try JSONSerialization.data(withJSONObject: dict)
+    try data.write(to: url, options: .atomic)
+  }
+
+  func removeFile(_ name: String) throws {
+    let url = dataDirURL.appendingPathComponent(name)
+    guard FileManager.default.fileExists(atPath: url.path) else { return }
+    do {
+      try FileManager.default.removeItem(at: url)
+    } catch let err as CocoaError where err.code == .fileNoSuchFile {
+      return
     }
   }
 
-  func removeFile(_ name: String) {
-    try? FileManager.default.removeItem(at: dataDir.appendingPathComponent(name))
+  private func pruneCache(
+    _ cache: inout [String: (expires: TimeInterval, data: [String: Any])],
+    now: TimeInterval,
+    keepKey: String? = nil
+  ) {
+    let expiredKeys = cache.compactMap { $0.value.expires <= now ? $0.key : nil }
+    for key in expiredKeys {
+      cache.removeValue(forKey: key)
+    }
+    if cache.count > maxCacheEntries {
+      let overflow = cache.count - maxCacheEntries
+      let oldestKeys = cache
+        .filter { $0.key != keepKey }
+        .sorted { $0.value.expires < $1.value.expires }
+        .prefix(overflow)
+        .map { $0.key }
+      for key in oldestKeys {
+        cache.removeValue(forKey: key)
+      }
+    }
   }
 
   func getPlayer(_ vid: String) -> [String: Any]? {
     let now = Date().timeIntervalSince1970
-    if let hit = playerCache[vid], hit.expires > now { return hit.data }
-    return nil
+    guard let hit = playerCache[vid] else { return nil }
+    if hit.expires <= now {
+      playerCache.removeValue(forKey: vid)
+      return nil
+    }
+    return hit.data
   }
 
   func setPlayer(_ vid: String, data: [String: Any]) {
-    playerCache[vid] = (Date().timeIntervalSince1970 + 7200, data)
+    let now = Date().timeIntervalSince1970
+    playerCache[vid] = (now + 7200, data)
+    pruneCache(&playerCache, now: now, keepKey: vid)
   }
 
   func clearPlayer(_ vid: String) {
@@ -67,12 +115,18 @@ private actor EngineStore {
 
   func getWatch(_ vid: String) -> [String: Any]? {
     let now = Date().timeIntervalSince1970
-    if let hit = watchCache[vid], hit.expires > now { return hit.data }
-    return nil
+    guard let hit = watchCache[vid] else { return nil }
+    if hit.expires <= now {
+      watchCache.removeValue(forKey: vid)
+      return nil
+    }
+    return hit.data
   }
 
   func setWatch(_ vid: String, data: [String: Any]) {
-    watchCache[vid] = (Date().timeIntervalSince1970 + 7200, data)
+    let now = Date().timeIntervalSince1970
+    watchCache[vid] = (now + 7200, data)
+    pruneCache(&watchCache, now: now, keepKey: vid)
   }
 
   func getHome(_ cat: String) -> (items: [[String: Any]], stale: Bool)? {
@@ -95,13 +149,13 @@ private actor EngineStore {
     let now = Date().timeIntervalSince1970
     homeCache[cat] = (now + 240, items)
     if cat == "all" {
-      writeJSON("home_cache.json", dict: ["savedAt": now, "items": items])
+      _ = try? writeJSON("home_cache.json", dict: ["savedAt": now, "items": items])
     }
   }
 
   func clearHome() {
     homeCache.removeAll()
-    removeFile("home_cache.json")
+    _ = try? removeFile("home_cache.json")
   }
 
   func setPendingDevice(_ dict: [String: Any]) {
@@ -183,17 +237,41 @@ final class YouTubeLocalEngine {
       return .json(["lanUrl": "http://127.0.0.1:18899", "tunnelUrl": "", "port": 18899])
 
     case "/api/profile":
-      let def: [String: Any] = ["history": [], "liked": [], "watchLater": [], "subscriptions": [], "playlists": []]
-      if req.method == "POST",
-         let incoming = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any] {
+      let def: [String: Any] = [
+        "history": [],
+        "liked": [],
+        "watchLater": [],
+        "subscriptions": [],
+        "playlists": [],
+        "updatedAt": Int64(0)
+      ]
+      if req.method == "POST" {
+        guard let incoming = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any] else {
+          return .json(["ok": false, "detail": "Invalid profile JSON"], status: 400)
+        }
         var cur = await store.readJSON("profile.json", fallback: def)
         for k in ["history", "liked", "watchLater", "subscriptions", "playlists"] {
           if let arr = incoming[k] as? [Any] { cur[k] = Array(arr.prefix(300)) }
         }
-        await store.writeJSON("profile.json", dict: cur)
-        return .json(["ok": true])
+        let updatedAt: Int64
+        if let ts = parseTimestampMs(incoming["updatedAt"]), ts > 0 {
+          updatedAt = ts
+        } else {
+          updatedAt = Int64(Date().timeIntervalSince1970 * 1000)
+        }
+        cur["updatedAt"] = updatedAt
+        do {
+          try await store.writeJSON("profile.json", dict: cur)
+        } catch {
+          return .json(["ok": false, "detail": "Không thể ghi profile.json"], status: 500)
+        }
+        return .json(["ok": true, "updatedAt": updatedAt])
       } else {
-        let cur = await store.readJSON("profile.json", fallback: def)
+        var cur = await store.readJSON("profile.json", fallback: def)
+        for k in ["history", "liked", "watchLater", "subscriptions", "playlists"] {
+          if cur[k] == nil { cur[k] = [] }
+        }
+        cur["updatedAt"] = parseTimestampMs(cur["updatedAt"]) ?? Int64(0)
         return .json(cur)
       }
 
@@ -257,8 +335,12 @@ final class YouTubeLocalEngine {
       return .json(res, status: res["userCode"] != nil ? 200 : 502)
 
     case "/api/auth/device/poll":
-      let res = await pollDeviceAuth()
-      return .json(res)
+      do {
+        let res = try await pollDeviceAuth()
+        return .json(res)
+      } catch {
+        return .json(["ok": false, "status": "error", "detail": "Không thể ghi google_auth.json"], status: 500)
+      }
 
     case "/api/auth/select-account":
       var pid = qItems["pageId"] ?? ""
@@ -274,13 +356,21 @@ final class YouTubeLocalEngine {
            ($0["pageId"] as? String ?? "") == pid && (cname.isEmpty || ($0["name"] as? String ?? "") == cname)
          }) {
         auth["account"] = match
-        await store.writeJSON("google_auth.json", dict: auth)
+        do {
+          try await store.writeJSON("google_auth.json", dict: auth)
+        } catch {
+          return .json(["ok": false, "detail": "Không thể ghi google_auth.json"], status: 500)
+        }
       }
       await store.clearHome()
       return .json(["ok": true, "account": auth["account"] ?? NSNull()])
 
     case "/api/auth/logout":
-      await store.removeFile("google_auth.json")
+      do {
+        try await store.removeFile("google_auth.json")
+      } catch {
+        return .json(["ok": false, "detail": "Không thể xóa google_auth.json"], status: 500)
+      }
       await store.clearHome()
       return .json(["ok": true])
 
@@ -331,9 +421,20 @@ final class YouTubeLocalEngine {
 
   // MARK: - Media Stream Handler (302 Native HLS / Direct CDN + 206 Range Proxy Fallback)
 
+  private func parseTimestampMs(_ value: Any?) -> Int64? {
+    if value is Bool { return nil }
+    if let v = value as? Int64 { return v }
+    if let v = value as? Int { return Int64(v) }
+    if let v = value as? Double, v.isFinite, let i = Int64(exactly: v.rounded(.towardZero)) { return i }
+    if let s = value as? String, let v = Int64(s) { return v }
+    return nil
+  }
+
   private func pickURLFromMap(_ map: [String: String]?, desiredQ: Int) -> String? {
     guard let map, !map.isEmpty else { return nil }
-    let heights = map.keys.compactMap(Int.init).sorted()
+    let heights = map.compactMap { key, val -> Int? in
+      val.isEmpty ? nil : Int(key)
+    }.sorted()
     let le = heights.filter { $0 <= desiredQ }
     let chosen = le.last ?? heights.first
     return chosen.flatMap { map["\($0)"] }
@@ -362,7 +463,10 @@ final class YouTubeLocalEngine {
       if mediaType == "video" {
         targetURLStr = pickURLFromMap(hlsVideos, desiredQ: q)
           ?? pickURLFromMap(directVideos, desiredQ: q)
-          ?? (!hlsAudio.isEmpty ? hlsAudio : directAudio)
+          ?? ""
+        guard !targetURLStr.isEmpty else {
+          return .json(["detail": "Video stream unavailable", "audioOnly": true], status: 404)
+        }
       } else if preferRaw {
         targetURLStr = !directAudio.isEmpty ? directAudio : hlsAudio
       } else {
@@ -378,7 +482,10 @@ final class YouTubeLocalEngine {
     let targetURLStr: String
     let fallbackMime: String
     if mediaType == "video" {
-      targetURLStr = pickURLFromMap(directVideos, desiredQ: q) ?? directAudio
+      targetURLStr = pickURLFromMap(directVideos, desiredQ: q) ?? ""
+      guard !targetURLStr.isEmpty else {
+        return .json(["detail": "Video stream unavailable", "audioOnly": true], status: 404)
+      }
       fallbackMime = "video/mp4"
     } else {
       targetURLStr = directAudio
@@ -1036,7 +1143,11 @@ final class YouTubeLocalEngine {
     guard let newTok = r["access_token"] as? String else { return nil }
     auth["access_token"] = newTok
     auth["expires_at"] = now + Double(r["expires_in"] as? Int ?? 3500)
-    await store.writeJSON("google_auth.json", dict: auth)
+    do {
+      try await store.writeJSON("google_auth.json", dict: auth)
+    } catch {
+      NSLog("[YouTubeLocalEngine] Không thể cập nhật google_auth.json: %@", error.localizedDescription)
+    }
     return newTok
   }
 
@@ -1060,7 +1171,7 @@ final class YouTubeLocalEngine {
     ]
   }
 
-  private func pollDeviceAuth() async -> [String: Any] {
+  private func pollDeviceAuth() async throws -> [String: Any] {
     guard let code = await store.getPendingDeviceCode() else { return ["status": "expired"] }
 
     let r = await postJSON("https://www.youtube.com/o/oauth2/token", body: [
@@ -1082,14 +1193,14 @@ final class YouTubeLocalEngine {
       "account": ["name": "Tài khoản Google", "handle": "", "avatar": "", "pageId": ""],
       "accounts": []
     ]
-    await store.writeJSON("google_auth.json", dict: baseAuth)
+    try await store.writeJSON("google_auth.json", dict: baseAuth)
     let accTree = await innertubeTVAuth("account/accounts_list", payload: ["accountReadMask": ["returnOwner": true]], token: tok)
     let accounts = extractAccounts(from: accTree)
     let selected = accounts.first ?? ["name": "Tài khoản Google", "handle": "", "avatar": "", "pageId": ""]
     var finalAuth = baseAuth
     finalAuth["account"] = selected
     finalAuth["accounts"] = accounts
-    await store.writeJSON("google_auth.json", dict: finalAuth)
+    try await store.writeJSON("google_auth.json", dict: finalAuth)
     await store.setPendingDevice([:])
     await store.clearHome()
     return ["status": "connected", "account": selected, "accounts": accounts]

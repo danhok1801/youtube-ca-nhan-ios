@@ -109,6 +109,7 @@ def ensure_dirs_and_icons() -> None:
                     "watchLater": [],
                     "subscriptions": [],
                     "playlists": [],
+                    "updatedAt": 0,
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -167,10 +168,29 @@ def get_lan_ip() -> str:
 
 
 def load_profile() -> dict[str, Any]:
+    default: dict[str, Any] = {
+        "history": [],
+        "liked": [],
+        "watchLater": [],
+        "subscriptions": [],
+        "playlists": [],
+        "updatedAt": 0,
+    }
     try:
-        return json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
+        data = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return default
+        for k in ("history", "liked", "watchLater", "subscriptions", "playlists"):
+            if not isinstance(data.get(k), list):
+                data[k] = []
+        raw_ts = data.get("updatedAt")
+        try:
+            data["updatedAt"] = int(raw_ts) if raw_ts is not None and not isinstance(raw_ts, bool) else 0
+        except (TypeError, ValueError):
+            data["updatedAt"] = 0
+        return data
     except Exception:
-        return {"history": [], "liked": [], "watchLater": [], "subscriptions": [], "playlists": []}
+        return default
 
 
 def save_profile(data: dict[str, Any]) -> None:
@@ -1195,14 +1215,32 @@ async def api_get_profile() -> dict[str, Any]:
 
 
 @app.post("/api/profile")
-async def api_save_profile(request: Request) -> dict[str, Any]:
+async def api_save_profile(request: Request) -> Response:
     body = await request.json()
     current = load_profile()
     for k in ("history", "liked", "watchLater", "subscriptions", "playlists"):
         if k in body and isinstance(body[k], list):
             current[k] = body[k][:300]
-    save_profile(current)
-    return {"ok": True}
+    raw_ts = body.get("updatedAt")
+    try:
+        updated_at = (
+            int(raw_ts)
+            if raw_ts is not None and not isinstance(raw_ts, bool)
+            else int(time.time() * 1000)
+        )
+    except (TypeError, ValueError):
+        updated_at = int(time.time() * 1000)
+    if updated_at <= 0:
+        updated_at = int(time.time() * 1000)
+    current["updatedAt"] = updated_at
+    try:
+        save_profile(current)
+    except OSError:
+        return JSONResponse(
+            {"ok": False, "detail": "Không thể ghi profile.json"},
+            status_code=500,
+        )
+    return JSONResponse({"ok": True, "updatedAt": updated_at})
 
 
 # ---------------------------------------------------------------------------
@@ -1593,7 +1631,7 @@ def _pick_target_stream(data: dict[str, Any], media_type: str, quality: int) -> 
         return data.get("audio")
     videos: dict[str, dict[str, Any]] = data.get("videos") or {}
     if not videos:
-        return data.get("audio")
+        return None
     available = sorted(int(k) for k in videos.keys())
     below_or_eq = [h for h in available if h <= quality]
     chosen_h = below_or_eq[-1] if below_or_eq else available[0]
@@ -1619,6 +1657,11 @@ async def api_stream(
 
     target = _pick_target_stream(data, type, q)
     if not target:
+        if type == "video":
+            return JSONResponse(
+                {"detail": "Video stream unavailable", "audioOnly": True},
+                status_code=404,
+            )
         raise HTTPException(status_code=404, detail="Stream not found")
 
     range_header = request.headers.get("range")
@@ -1639,6 +1682,11 @@ async def api_stream(
         data = await resolve_streams(video_id, force_refresh=True)
         target = _pick_target_stream(data, type, q)
         if not target:
+            if type == "video":
+                return JSONResponse(
+                    {"detail": "Video stream unavailable", "audioOnly": True},
+                    status_code=404,
+                )
             raise HTTPException(status_code=502, detail="Stream refresh failed")
         req_headers = dict(target.get("headers") or {})
         if range_header:

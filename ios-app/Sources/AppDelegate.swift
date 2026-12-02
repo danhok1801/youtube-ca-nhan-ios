@@ -41,8 +41,12 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
       let type = AVAudioSession.InterruptionType(rawValue: raw)
     else { return }
     if type == .ended {
-      configureBackgroundAudioSession()
-      NotificationCenter.default.post(name: Notification.Name("ytAudioShouldResume"), object: nil)
+      let optRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+      let options = AVAudioSession.InterruptionOptions(rawValue: optRaw)
+      if options.contains(.shouldResume) {
+        configureBackgroundAudioSession()
+        NotificationCenter.default.post(name: Notification.Name("ytAudioShouldResume"), object: nil)
+      }
     }
   }
 }

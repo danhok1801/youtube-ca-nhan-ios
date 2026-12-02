@@ -203,7 +203,8 @@
       liked: [],
       watchLater: [],
       subscriptions: [],
-      playlists: []
+      playlists: [],
+      updatedAt: 0
     },
     auth: {
       loggedIn: false,
@@ -230,12 +231,46 @@
       if (typeof parsed.autoplay === 'boolean') state.autoplay = parsed.autoplay;
       if (parsed.loopMode) state.loopMode = parsed.loopMode;
       if (Array.isArray(parsed.searchHistory)) state.searchHistory = parsed.searchHistory;
-      if (parsed.profile) state.profile = { ...state.profile, ...parsed.profile };
+      if (parsed.profile) {
+        state.profile = {
+          ...state.profile,
+          ...parsed.profile,
+          updatedAt: Number(parsed.profile.updatedAt) || 0
+        };
+      }
     } catch (_) {}
+  }
+
+  const PROFILE_KEYS = ['history', 'liked', 'watchLater', 'subscriptions', 'playlists'];
+
+  function hasAnyProfileData(prof) {
+    return Boolean(prof && PROFILE_KEYS.some((k) => Array.isArray(prof[k]) && prof[k].length > 0));
+  }
+
+  function postProfileToServer() {
+    return fetch('/api/profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(state.profile)
+    })
+      .then((r) => {
+        if (!r || !r.ok) {
+          showToast('Không lưu được dữ liệu (kiểm tra bộ nhớ máy)');
+        }
+        return r;
+      })
+      .catch(() => {
+        showToast('Không lưu được dữ liệu (kiểm tra bộ nhớ máy)');
+      });
   }
 
   let syncTimeout = null;
   function saveState(syncRemote = true) {
+    if (syncRemote) {
+      const prevTs = Number(state.profile.updatedAt) || 0;
+      state.profile.updatedAt = Math.max(Date.now(), prevTs + 1);
+    }
+
     try {
       localStorage.setItem(
         STORAGE_KEY,
@@ -256,11 +291,7 @@
     if (syncRemote) {
       clearTimeout(syncTimeout);
       syncTimeout = setTimeout(() => {
-        fetch('/api/profile', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(state.profile)
-        }).catch(() => {});
+        postProfileToServer();
       }, 600);
     }
   }
@@ -272,12 +303,20 @@
       const [profRes, authRes, infoRes] = await Promise.all(reqs);
       if (profRes && profRes.ok) {
         const remote = await profRes.json();
-        for (const k of ['history', 'liked', 'watchLater', 'subscriptions']) {
-          if (Array.isArray(remote[k]) && remote[k].length > (state.profile[k] || []).length) {
-            state.profile[k] = remote[k];
+        const remoteTs = Number(remote && remote.updatedAt) || 0;
+        const localTs = Number(state.profile.updatedAt) || 0;
+        const localEmpty = !hasAnyProfileData(state.profile);
+        const remoteHasData = hasAnyProfileData(remote);
+        if (remoteTs > localTs || (localTs === 0 && remoteTs === 0 && localEmpty && remoteHasData)) {
+          for (const k of PROFILE_KEYS) {
+            state.profile[k] = Array.isArray(remote[k]) ? remote[k] : [];
           }
+          state.profile.updatedAt = remoteTs;
+          saveState(false);
+        } else if (localTs > remoteTs) {
+          clearTimeout(syncTimeout);
+          await postProfileToServer();
         }
-        saveState(false);
       }
       if (infoRes && infoRes.ok) {
         state.serverInfo = await infoRes.json();
@@ -477,6 +516,7 @@
 
   function safePlaySlaveVideo() {
     if (!state.current || state.audioOnly || document.hidden || watchSheet.classList.contains('minimized')) return;
+    if (slaveVideo.dataset.audioOnlyVid === state.current.id) return;
     slaveVideo.muted = true;
     try { slaveVideo.volume = 0; } catch (_) {}
     try { slaveVideo.disableRemotePlayback = true; } catch (_) {}
@@ -493,6 +533,12 @@
   function attachAndSyncVideo(forceReload = false) {
     if (!state.current || state.audioOnly || state.current.isLive) return;
     if (document.hidden || watchSheet.classList.contains('minimized')) return;
+    if (!forceReload && slaveVideo.dataset.audioOnlyVid === state.current.id) return;
+
+    if (forceReload) {
+      slaveVideo.dataset.proxyTried = '0';
+      slaveVideo.dataset.audioOnlyVid = '';
+    }
 
     const targetSrc = streamUrl(state.current.id, 'video', state.quality);
     const currentPath = slaveVideo.getAttribute('data-src') || '';
@@ -682,6 +728,7 @@
 
     // 2. Attach synced muted H.264 video when visible and not in Audio-Only mode
     slaveVideo.dataset.proxyTried = '0';
+    slaveVideo.dataset.audioOnlyVid = '';
     updateAudioModeUI();
     if (!state.audioOnly && !document.hidden && !watchSheet.classList.contains('minimized')) {
       attachAndSyncVideo(true);
@@ -919,6 +966,12 @@
     showToast('Không phát được luồng âm thanh, bấm Phát để thử lại');
   });
 
+  slaveVideo.addEventListener('loadeddata', () => {
+    if (!state.audioOnly) {
+      $('audio-mode-poster').classList.add('hidden');
+    }
+  });
+
   slaveVideo.addEventListener('error', () => {
     if (!state.current || state.audioOnly) return;
     if (window.__NATIVE_IOS__ && slaveVideo.dataset.proxyTried !== '1') {
@@ -937,6 +990,17 @@
         );
       }
       if (!masterAudio.paused) slaveVideo.play().catch(() => {});
+      return;
+    }
+    slaveVideo.pause();
+    if (state.current.thumbnail) {
+      $('audio-poster-bg').src = state.current.thumbnail;
+      $('audio-poster-img').src = state.current.thumbnail;
+    }
+    $('audio-mode-poster').classList.remove('hidden');
+    if (slaveVideo.dataset.audioOnlyVid !== state.current.id) {
+      slaveVideo.dataset.audioOnlyVid = state.current.id;
+      showToast('Video này chỉ có luồng âm thanh');
     }
   });
 
@@ -1812,19 +1876,33 @@
   });
 
   // Home + Category Chips
+  let homeReqSeq = 0;
+  let homeAbort = null;
   async function loadHome(category = 'all', forceRefresh = false) {
+    const seq = ++homeReqSeq;
+    if (homeAbort) homeAbort.abort();
+    homeAbort = new AbortController();
+    const { signal } = homeAbort;
+
     state.category = category;
     const feed = $('home-feed');
+    feed.onclick = null;
     renderSkeletons(feed, 6);
     try {
       const url = `/api/home?category=${encodeURIComponent(category)}${forceRefresh ? '&refresh=1' : ''}`;
-      const r = await fetch(url);
+      const r = await fetch(url, { signal });
+      if (seq !== homeReqSeq) return;
+      if (r && r.ok === false) {
+        throw new Error(`HTTP ${r.status}`);
+      }
       const data = await r.json();
+      if (seq !== homeReqSeq) return;
       if (!data.items || !data.items.length) {
         throw new Error('empty');
       }
       renderVideoFeed(feed, data.items);
-    } catch (_) {
+    } catch (err) {
+      if (seq !== homeReqSeq || (err && err.name === 'AbortError')) return;
       feed.innerHTML = `<div class="empty-state">Không tải được video. Nhấn vào đây để thử lại.</div>`;
       feed.onclick = () => {
         feed.onclick = null;
@@ -2020,8 +2098,16 @@
     executeSearch(searchInput.value.trim());
   });
 
+  let searchReqSeq = 0;
+  let searchAbort = null;
+
   async function executeSearch(query) {
     if (!query) return;
+    const seq = ++searchReqSeq;
+    if (searchAbort) searchAbort.abort();
+    searchAbort = new AbortController();
+    const { signal } = searchAbort;
+
     closeSearchOverlay();
     state.searchHistory = [query, ...state.searchHistory.filter((x) => x !== query)].slice(0, 20);
     saveState(false);
@@ -2033,13 +2119,19 @@
     renderSkeletons(container, 6);
 
     try {
-      const r = await fetch(`/api/search?q=${encodeURIComponent(query)}`);
+      const r = await fetch(`/api/search?q=${encodeURIComponent(query)}`, { signal });
+      if (seq !== searchReqSeq) return;
+      if (r && r.ok === false) {
+        throw new Error(`HTTP ${r.status}`);
+      }
       const data = await r.json();
+      if (seq !== searchReqSeq) return;
       if (data.directVideoId && data.items && data.items[0]) {
         playVideo(data.items[0]);
       }
       renderVideoFeed(container, data.items || []);
-    } catch (_) {
+    } catch (err) {
+      if (seq !== searchReqSeq || (err && err.name === 'AbortError')) return;
       container.innerHTML = `<div class="empty-state">Tìm kiếm thất bại, vui lòng thử lại.</div>`;
     }
   }

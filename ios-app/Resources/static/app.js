@@ -514,11 +514,12 @@
   // Core Lock-Screen Background Audio + Synced Video Engine
   // -------------------------------------------------------------------------
 
-  function streamUrl(videoId, type, quality, proxy = false) {
+  function streamUrl(videoId, type, quality, proxy = false, raw = false) {
     const p = proxy ? '&proxy=1' : '';
+    const r = raw ? '&raw=1' : '';
     return type === 'audio'
-      ? `/api/stream/${encodeURIComponent(videoId)}?type=audio${p}`
-      : `/api/stream/${encodeURIComponent(videoId)}?type=video&q=${quality || state.quality}${p}`;
+      ? `/api/stream/${encodeURIComponent(videoId)}?type=audio${p}${r}`
+      : `/api/stream/${encodeURIComponent(videoId)}?type=video&q=${quality || state.quality}${p}${r}`;
   }
 
   function updatePlayIcons(playing) {
@@ -543,8 +544,13 @@
     }
 
     if (active) {
+      if (_pendingVideoSync) {
+        slaveVideo.removeEventListener('loadedmetadata', _pendingVideoSync);
+        _pendingVideoSync = null;
+      }
       slaveVideo.pause();
       slaveVideo.removeAttribute('src');
+      slaveVideo.removeAttribute('data-src');
       slaveVideo.load();
     } else if (state.current && !document.hidden && !watchSheet.classList.contains('minimized')) {
       attachAndSyncVideo(true);
@@ -570,12 +576,15 @@
     }, 120);
   }
 
+  let _pendingVideoSync = null;
+
   function attachAndSyncVideo(forceReload = false) {
     if (!state.current || state.audioOnly || state.current.isLive) return;
     if (document.hidden || watchSheet.classList.contains('minimized')) return;
     if (!forceReload && slaveVideo.dataset.audioOnlyVid === state.current.id) return;
 
     if (forceReload) {
+      slaveVideo.dataset.rawTried = '0';
       slaveVideo.dataset.proxyTried = '0';
       slaveVideo.dataset.audioOnlyVid = '';
     }
@@ -584,10 +593,15 @@
     const currentPath = slaveVideo.getAttribute('data-src') || '';
 
     if (forceReload || currentPath !== targetSrc) {
+      if (_pendingVideoSync) {
+        slaveVideo.removeEventListener('loadedmetadata', _pendingVideoSync);
+        _pendingVideoSync = null;
+      }
       slaveVideo.setAttribute('data-src', targetSrc);
       slaveVideo.src = targetSrc;
       slaveVideo.playbackRate = state.playbackRate;
       const syncWhenReady = () => {
+        _pendingVideoSync = null;
         if (Number.isFinite(masterAudio.currentTime) && masterAudio.currentTime > 0.2) {
           try { slaveVideo.currentTime = masterAudio.currentTime; } catch (_) {}
         }
@@ -595,7 +609,9 @@
           safePlaySlaveVideo();
         }
       };
+      _pendingVideoSync = syncWhenReady;
       slaveVideo.addEventListener('loadedmetadata', syncWhenReady, { once: true });
+      try { slaveVideo.load(); } catch (_) {}
     } else {
       const drift = Math.abs(slaveVideo.currentTime - masterAudio.currentTime);
       if (drift > 0.35 && Number.isFinite(masterAudio.currentTime)) {
@@ -1014,7 +1030,26 @@
   });
 
   slaveVideo.addEventListener('error', () => {
-    if (!state.current || state.audioOnly) return;
+    if (!state.current || state.audioOnly || !slaveVideo.getAttribute('src')) return;
+    if (window.__NATIVE_IOS__ && slaveVideo.dataset.rawTried !== '1') {
+      const resumePos = Number.isFinite(masterAudio.currentTime) ? masterAudio.currentTime : 0;
+      slaveVideo.dataset.rawTried = '1';
+      const rawSrc = streamUrl(state.current.id, 'video', state.quality, false, true);
+      slaveVideo.setAttribute('data-src', rawSrc);
+      slaveVideo.src = rawSrc;
+      slaveVideo.addEventListener(
+        'loadedmetadata',
+        () => {
+          if (resumePos > 0.5) {
+            try { slaveVideo.currentTime = resumePos; } catch (_) {}
+          }
+          if (!masterAudio.paused) safePlaySlaveVideo();
+        },
+        { once: true }
+      );
+      try { slaveVideo.load(); } catch (_) {}
+      return;
+    }
     if (window.__NATIVE_IOS__ && slaveVideo.dataset.proxyTried !== '1') {
       const resumePos = Number.isFinite(masterAudio.currentTime) ? masterAudio.currentTime : 0;
       slaveVideo.dataset.proxyTried = '1';
@@ -1030,6 +1065,7 @@
           { once: true }
         );
       }
+      try { slaveVideo.load(); } catch (_) {}
       if (!masterAudio.paused) slaveVideo.play().catch(() => {});
       return;
     }

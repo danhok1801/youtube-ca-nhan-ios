@@ -461,9 +461,9 @@ final class YouTubeLocalEngine {
       let preferRaw = req.query["raw"] == "1"
       let targetURLStr: String
       if mediaType == "video" {
-        targetURLStr = pickURLFromMap(hlsVideos, desiredQ: q)
-          ?? pickURLFromMap(directVideos, desiredQ: q)
-          ?? ""
+        targetURLStr = preferRaw
+          ? (pickURLFromMap(directVideos, desiredQ: q) ?? pickURLFromMap(hlsVideos, desiredQ: q) ?? "")
+          : (pickURLFromMap(hlsVideos, desiredQ: q) ?? pickURLFromMap(directVideos, desiredQ: q) ?? "")
         guard !targetURLStr.isEmpty else {
           return .json(["detail": "Video stream unavailable", "audioOnly": true], status: 404)
         }

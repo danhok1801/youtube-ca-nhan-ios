@@ -190,6 +190,7 @@
     autoplay: true,
     loopMode: 'off',      // 'off' | 'all' | 'one'
     queue: [],
+    pickMode: false,
     playStack: [],        // previous videos for ⏮ button
     prefetchedId: null,
     controlsTimer: null,
@@ -505,9 +506,22 @@
           openChannel(av.dataset.chid, item.channel);
           return;
         }
+        if (state.pickMode) {
+          const existingIdx = state.queue.findIndex((x) => x.id === item.id);
+          if (existingIdx !== -1) {
+            state.queue.splice(existingIdx, 1);
+          } else {
+            state.queue.push(item);
+          }
+          saveQueue();
+          updateQueueUI();
+          if (state.current) renderRelatedAndQueue();
+          return;
+        }
         playVideo(item);
       });
     });
+    updateQueueUI();
   }
 
   // -------------------------------------------------------------------------
@@ -891,6 +905,180 @@
     subBtn.textContent = isSub ? 'Đã đăng ký' : 'Đăng ký';
   }
 
+  function saveQueue() {
+    try {
+      localStorage.setItem('yt_queue_v1', JSON.stringify(state.queue.slice(0, 100)));
+    } catch (_) {}
+  }
+
+  function loadQueue() {
+    try {
+      const raw = JSON.parse(localStorage.getItem('yt_queue_v1') || '[]');
+      if (Array.isArray(raw)) state.queue = raw.filter((x) => x && x.id).slice(0, 100);
+    } catch (_) {}
+  }
+
+  function updateQueueUI() {
+    const cnt = state.queue.length;
+    const topBtn = $('queue-top-btn');
+    const topCnt = $('queue-top-count');
+    if (topCnt) topCnt.textContent = String(cnt);
+    if (topBtn) topBtn.classList.toggle('has-items', cnt > 0);
+
+    const pickBar = $('pick-bar');
+    if (pickBar) {
+      pickBar.classList.toggle('hidden', !state.pickMode);
+      $('pick-bar-label').textContent = cnt > 0
+        ? `Đã chọn ${cnt} bài theo thứ tự`
+        : 'Chạm bài hát để chọn thứ tự';
+    }
+
+    const orderMap = new Map();
+    state.queue.forEach((v, idx) => orderMap.set(v.id, idx + 1));
+    document.querySelectorAll('.video-card[data-vid]').forEach((card) => {
+      const ord = orderMap.get(card.dataset.vid);
+      const show = state.pickMode && ord;
+      card.classList.toggle('pick-selected', Boolean(show));
+      let badge = card.querySelector('.pick-badge');
+      if (show) {
+        if (!badge) {
+          badge = document.createElement('span');
+          badge.className = 'pick-badge';
+          const tw = card.querySelector('.thumb-wrap');
+          if (tw) tw.appendChild(badge);
+        }
+        badge.textContent = String(ord);
+      } else if (badge) {
+        badge.remove();
+      }
+    });
+  }
+
+  function moveQueueItem(idx, delta) {
+    const next = idx + delta;
+    if (idx < 0 || next < 0 || next >= state.queue.length) return;
+    const tmp = state.queue[idx];
+    state.queue[idx] = state.queue[next];
+    state.queue[next] = tmp;
+    saveQueue();
+    updateQueueUI();
+    if (state.current) renderRelatedAndQueue();
+  }
+
+  function playQueueFromStart() {
+    if (!state.queue.length) {
+      showToast('Chưa chọn bài hát nào');
+      return;
+    }
+    state.pickMode = false;
+    const first = state.queue.shift();
+    saveQueue();
+    updateQueueUI();
+    closeSheet();
+    playVideo(first);
+    renderRelatedAndQueue();
+  }
+
+  function openQueueSheet() {
+    const renderBody = () => {
+      const listHtml = state.queue.length
+        ? state.queue
+            .map(
+              (v, idx) => `
+              <div class="compact-item" data-qidx="${idx}">
+                <span class="q-idx">${idx + 1}</span>
+                <img src="${esc(v.thumbnail)}" alt="" loading="lazy" referrerpolicy="no-referrer">
+                <div class="compact-info">
+                  <div class="compact-title">${esc(v.title)}</div>
+                  <div class="compact-sub">${esc(v.channel || 'YouTube')}</div>
+                </div>
+                <div class="q-actions">
+                  <button class="icon-btn q-move" data-up="${idx}" aria-label="Lên">↑</button>
+                  <button class="icon-btn q-move" data-dn="${idx}" aria-label="Xuống">↓</button>
+                  <button class="icon-btn q-remove" data-ridx="${idx}" aria-label="Xóa">✕</button>
+                </div>
+              </div>`
+            )
+            .join('')
+        : '<div class="empty-state" style="padding:18px 8px">Chưa có bài nào. Bấm <strong>➕ Chọn nhiều bài</strong> rồi chạm vào các bài bạn thích để xếp thứ tự phát.</div>';
+
+      return `
+        <div class="queue-sheet-actions">
+          ${state.queue.length ? '<button class="pick-play-btn" data-qact="play">▶ Phát theo thứ tự</button>' : ''}
+          <button class="pick-done-btn" data-qact="pick">${state.pickMode ? '✓ Đang chọn bài' : '➕ Chọn nhiều bài'}</button>
+          ${state.queue.length ? '<button class="pick-done-btn" data-qact="clear">Xóa hết</button>' : ''}
+        </div>
+        <div class="compact-list">${listHtml}</div>
+      `;
+    };
+
+    const mount = () => {
+      openSheet(`Hàng phát theo thứ tự (${state.queue.length})`, renderBody(), (root) => {
+        root.querySelectorAll('[data-qact]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const act = btn.dataset.qact;
+            if (act === 'play') {
+              playQueueFromStart();
+            } else if (act === 'pick') {
+              state.pickMode = !state.pickMode;
+              closeSheet();
+              updateQueueUI();
+              if (state.pickMode) showToast('Chạm vào các bài hát để xếp thứ tự phát');
+            } else if (act === 'clear') {
+              state.queue = [];
+              saveQueue();
+              updateQueueUI();
+              if (state.current) renderRelatedAndQueue();
+              mount();
+            }
+          });
+        });
+        root.querySelectorAll('.compact-item').forEach((row) => {
+          row.addEventListener('click', (e) => {
+            const up = e.target.closest('[data-up]');
+            if (up) {
+              e.stopPropagation();
+              moveQueueItem(Number(up.dataset.up), -1);
+              mount();
+              return;
+            }
+            const dn = e.target.closest('[data-dn]');
+            if (dn) {
+              e.stopPropagation();
+              moveQueueItem(Number(dn.dataset.dn), 1);
+              mount();
+              return;
+            }
+            const rm = e.target.closest('.q-remove');
+            if (rm) {
+              e.stopPropagation();
+              state.queue.splice(Number(rm.dataset.ridx), 1);
+              saveQueue();
+              updateQueueUI();
+              if (state.current) renderRelatedAndQueue();
+              mount();
+              return;
+            }
+            const idx = Number(row.dataset.qidx);
+            const chosen = state.queue.splice(idx, 1)[0];
+            saveQueue();
+            updateQueueUI();
+            closeSheet();
+            if (chosen) playVideo(chosen);
+          });
+        });
+      });
+    };
+    mount();
+  }
+
+  $('queue-top-btn').addEventListener('click', openQueueSheet);
+  $('pick-play-btn').addEventListener('click', playQueueFromStart);
+  $('pick-done-btn').addEventListener('click', () => {
+    state.pickMode = false;
+    updateQueueUI();
+  });
+
   function renderRelatedAndQueue() {
     const qBox = $('queue-box');
     const qList = $('queue-list');
@@ -901,26 +1089,47 @@
         .map(
           (v, idx) => `
           <div class="compact-item" data-qidx="${idx}">
+            <span class="q-idx">${idx + 1}</span>
             <img src="${esc(v.thumbnail)}" alt="" loading="lazy" referrerpolicy="no-referrer">
             <div class="compact-info">
               <div class="compact-title">${esc(v.title)}</div>
               <div class="compact-sub">${esc(v.channel)}</div>
             </div>
-            <button class="icon-btn q-remove" data-ridx="${idx}" aria-label="Xóa">✕</button>
+            <div class="q-actions">
+              <button class="icon-btn q-move" data-up="${idx}" aria-label="Lên">↑</button>
+              <button class="icon-btn q-move" data-dn="${idx}" aria-label="Xuống">↓</button>
+              <button class="icon-btn q-remove" data-ridx="${idx}" aria-label="Xóa">✕</button>
+            </div>
           </div>`
         )
         .join('');
       qList.querySelectorAll('.compact-item').forEach((row) => {
         row.addEventListener('click', (e) => {
+          const up = e.target.closest('[data-up]');
+          if (up) {
+            e.stopPropagation();
+            moveQueueItem(Number(up.dataset.up), -1);
+            return;
+          }
+          const dn = e.target.closest('[data-dn]');
+          if (dn) {
+            e.stopPropagation();
+            moveQueueItem(Number(dn.dataset.dn), 1);
+            return;
+          }
           const rm = e.target.closest('.q-remove');
           if (rm) {
             e.stopPropagation();
             state.queue.splice(Number(rm.dataset.ridx), 1);
+            saveQueue();
+            updateQueueUI();
             renderRelatedAndQueue();
             return;
           }
           const idx = Number(row.dataset.qidx);
           const chosen = state.queue.splice(idx, 1)[0];
+          saveQueue();
+          updateQueueUI();
           renderRelatedAndQueue();
           if (chosen) playVideo(chosen);
         });
@@ -1232,6 +1441,8 @@
   function playNext(fromAutoNext = false) {
     if (state.queue.length > 0) {
       const next = state.queue.shift();
+      saveQueue();
+      updateQueueUI();
       renderRelatedAndQueue();
       playVideo(next, { fromAutoNext });
       return;
@@ -1713,6 +1924,8 @@
 
   $('clear-queue-btn').addEventListener('click', () => {
     state.queue = [];
+    saveQueue();
+    updateQueueUI();
     renderRelatedAndQueue();
   });
 
@@ -1888,10 +2101,14 @@
             closeSheet();
             if (act === 'next') {
               state.queue.unshift(item);
+              saveQueue();
+              updateQueueUI();
               if (state.current) renderRelatedAndQueue();
               showToast('Sẽ phát ngay bài tiếp theo');
             } else if (act === 'queue') {
               state.queue.push(item);
+              saveQueue();
+              updateQueueUI();
               if (state.current) renderRelatedAndQueue();
               showToast('Đã thêm vào hàng chờ');
             } else if (act === 'later') {
@@ -2723,6 +2940,8 @@
     syncNetSpeedUI();
     updateSponsorBtnUI();
     updateAudioModeUI();
+    loadQueue();
+    updateQueueUI();
 
     if (!isStandaloneMode() && !window.__NATIVE_IOS__) {
       $('install-btn').classList.remove('hidden');

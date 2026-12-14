@@ -1616,3 +1616,113 @@ button {
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
   white-space: nowrap;
 }
+
+/* Ordered Queue & Multi-Pick Mode */
+.queue-top-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.queue-top-btn.has-items {
+  background: var(--accent, #ff0033);
+}
+.pick-bar {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(64px + var(--safe-bottom, 0px));
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(24, 24, 24, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  font-size: 13px;
+  font-weight: 600;
+}
+.pick-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.pick-play-btn {
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--accent, #ff0033);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+.pick-done-btn {
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.video-card.pick-selected .thumb-wrap {
+  outline: 2.5px solid var(--accent, #ff0033);
+  outline-offset: -2px;
+}
+.pick-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--accent, #ff0033);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+  z-index: 3;
+}
+.q-idx {
+  width: 22px;
+  text-align: center;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #aaa;
+  flex-shrink: 0;
+}
+.q-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.q-move {
+  width: 28px;
+  height: 28px;
+  font-size: 13px;
+  opacity: 0.85;
+}
+.queue-sheet-actions {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.queue-sheet-actions .pick-play-btn,
+.queue-sheet-actions .pick-done-btn {
+  padding: 8px 14px;
+  font-size: 13px;
+}

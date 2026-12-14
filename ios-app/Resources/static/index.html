@@ -13,7 +13,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png">
   <link rel="manifest" href="/manifest.webmanifest">
   <title>YouTube Fake</title>
-  <link rel="stylesheet" href="/static/styles.css?v=18">
+  <link rel="stylesheet" href="/static/styles.css?v=22">
 </head>
 <body>
   <!-- Persistent Master Audio Element: NEVER destroyed so iOS Lock Screen keeps background session alive -->
@@ -37,6 +37,9 @@
       </button>
       <button id="install-btn" class="install-chip hidden" aria-label="Cài ra màn hình chính">
         Cài iPhone
+      </button>
+      <button id="queue-top-btn" class="queue-top-btn" aria-label="Danh sách phát theo thứ tự">
+        🎵 <span id="queue-top-count">0</span>
       </button>
       <button id="open-search-btn" class="icon-btn" aria-label="Tìm kiếm">
         <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor">
@@ -319,6 +322,15 @@
   <!-- Toast -->
   <div id="toast" class="toast hidden"></div>
 
+  <!-- Pick Mode Floating Bar -->
+  <div id="pick-bar" class="pick-bar hidden">
+    <span id="pick-bar-label">Chạm bài hát để chọn thứ tự</span>
+    <div class="pick-bar-actions">
+      <button id="pick-play-btn" class="pick-play-btn">▶ Phát ngay</button>
+      <button id="pick-done-btn" class="pick-done-btn">Xong</button>
+    </div>
+  </div>
+
   <!-- Bottom Tab Navigation -->
   <nav id="bottom-nav" class="bottom-nav">
     <button class="nav-tab active" data-tab="home">
@@ -341,6 +353,6 @@
     </button>
   </nav>
 
-  <script src="/static/app.js?v=21"></script>
+  <script src="/static/app.js?v=22"></script>
 </body>
 </html>

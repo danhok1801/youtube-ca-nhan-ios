@@ -144,6 +144,11 @@ final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate
     }
     nativeAudio.resumeIfWanted()
     if netSpeedWanted { netMonitor.start() }
+    if let snap = nativeAudio.currentSyncSnapshot(),
+       let data = try? JSONSerialization.data(withJSONObject: snap),
+       let json = String(data: data, encoding: .utf8) {
+      webView?.evaluateJavaScript("window.__nativeAudioEvent && window.__nativeAudioEvent(\(json));", completionHandler: nil)
+    }
     webView?.evaluateJavaScript("window.__onNativeForeground && window.__onNativeForeground();", completionHandler: nil)
   }
 
@@ -199,6 +204,21 @@ final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate
       let artist = body["artist"] as? String ?? ""
       let artwork = body["artwork"] as? String ?? ""
       nativeAudio.updateMetadata(title: title, artist: artist, artworkUrl: artwork)
+    case "syncQueue":
+      let rawItems = body["queue"] as? [[String: Any]] ?? []
+      let items: [NativeQueueItem] = rawItems.compactMap { d in
+        guard let id = d["id"] as? String, !id.isEmpty else { return nil }
+        return NativeQueueItem(
+          id: id,
+          title: d["title"] as? String ?? "",
+          channel: d["channel"] as? String ?? "",
+          thumbnail: d["thumbnail"] as? String ?? "",
+          durationSeconds: d["durationSeconds"] as? Double ?? 0
+        )
+      }
+      let loopMode = body["loopMode"] as? String ?? "off"
+      let sleepAfterTrack = body["sleepAfterTrack"] as? Bool ?? false
+      nativeAudio.syncQueue(items: items, loopMode: loopMode, sleepAfterTrack: sleepAfterTrack)
     case "netSpeed":
       let enabled = body["enabled"] as? Bool ?? false
       netSpeedWanted = enabled

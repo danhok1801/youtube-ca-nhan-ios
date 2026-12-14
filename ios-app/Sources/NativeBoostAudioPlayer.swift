@@ -15,6 +15,14 @@ private final class BoostTapContext {
   }
 }
 
+struct NativeQueueItem {
+  let id: String
+  let title: String
+  let channel: String
+  let thumbnail: String
+  let durationSeconds: Double
+}
+
 final class NativeBoostAudioPlayer {
   private let player = AVPlayer()
   private var timeObserver: Any?
@@ -40,6 +48,10 @@ final class NativeBoostAudioPlayer {
   private var nowPlayingTitle: String = "YouTube Fake"
   private var nowPlayingArtist: String = ""
   private var nowPlayingArtwork: MPMediaItemArtwork?
+
+  private var nativeQueue: [NativeQueueItem] = []
+  private var loopMode: String = "off"
+  private var sleepAfterTrack: Bool = false
 
   var localPort: Int = 18899
   var onEvent: (([String: Any]) -> Void)?
@@ -136,7 +148,10 @@ final class NativeBoostAudioPlayer {
     }
     cc.nextTrackCommand.isEnabled = true
     cc.nextTrackCommand.addTarget { [weak self] _ in
-      self?.onEvent?(["type": "remoteNext"])
+      guard let self else { return .commandFailed }
+      if !self.advanceNativeQueue() {
+        self.onEvent?(["type": "remoteNext"])
+      }
       return .success
     }
     cc.previousTrackCommand.isEnabled = true
@@ -180,6 +195,36 @@ final class NativeBoostAudioPlayer {
       player.rate = desiredRate
     }
     updateNowPlayingInfo()
+  }
+
+  func syncQueue(items: [NativeQueueItem], loopMode: String, sleepAfterTrack: Bool) {
+    nativeQueue = items
+    self.loopMode = loopMode
+    self.sleepAfterTrack = sleepAfterTrack
+  }
+
+  func currentSyncSnapshot() -> [String: Any]? {
+    guard !currentVideoId.isEmpty else { return nil }
+    return [
+      "type": "nativeSync",
+      "videoId": currentVideoId,
+      "remainingIds": nativeQueue.map { $0.id }
+    ]
+  }
+
+  @discardableResult
+  private func advanceNativeQueue() -> Bool {
+    guard !nativeQueue.isEmpty else { return false }
+    let next = nativeQueue.removeFirst()
+    let remaining = nativeQueue.map { $0.id }
+    updateMetadata(title: next.title, artist: next.channel, artworkUrl: next.thumbnail)
+    load(videoId: next.id, directUrl: nil, resumeAt: 0)
+    onEvent?([
+      "type": "nativeAutoNext",
+      "videoId": next.id,
+      "remainingIds": remaining
+    ])
+    return true
   }
 
   func updateMetadata(title: String, artist: String, artworkUrl: String) {
@@ -354,6 +399,20 @@ final class NativeBoostAudioPlayer {
       queue: .main
     ) { [weak self] _ in
       guard let self, gen == self.loadGen else { return }
+      if self.sleepAfterTrack {
+        self.sleepAfterTrack = false
+        self.wantPlay = false
+        self.emitState("ended")
+        return
+      }
+      if self.loopMode == "one" {
+        self.wantPlay = true
+        self.seek(to: 0)
+        return
+      }
+      if self.advanceNativeQueue() {
+        return
+      }
       self.emitState("ended")
     }
 

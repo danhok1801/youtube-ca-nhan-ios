@@ -45,6 +45,20 @@
         playPrevious();
         return;
       }
+      if (evt.type === 'nativeAutoNext' || evt.type === 'nativeSync') {
+        if (evt.videoId && evt.videoId !== _activeVideoId) {
+          _activeVideoId = evt.videoId;
+          _src = `/api/stream/${encodeURIComponent(evt.videoId)}?type=audio`;
+          _currentTime = 0;
+          _duration = 0;
+          _bufferedEnd = 0;
+          _seeking = false;
+          _paused = false;
+          _error = null;
+        }
+        handleNativeTrackAdvance(evt.videoId, evt.remainingIds);
+        return;
+      }
       // Drop stale events belonging to a previous video so old duration/position never leaks
       if (evt.videoId && _activeVideoId && evt.videoId !== _activeVideoId) {
         return;
@@ -777,25 +791,27 @@
 
     // 1. CRITICAL FOR iOS: Start masterAudio synchronously inside user gesture / ended tick!
     state.wantPlay = true;
-    playerSpinner.classList.remove('hidden');
-    masterAudio.muted = false;
-    try { masterAudio.volume = 1.0; } catch (_) {}
-    masterAudio.playbackRate = state.playbackRate;
-    masterAudio.dataset.proxyTried = '0';
-    masterAudio.src = streamUrl(item.id, 'audio');
-    if (resumeAt > 0) {
-      masterAudio.addEventListener(
-        'loadedmetadata',
-        () => {
-          try { masterAudio.currentTime = resumeAt; } catch (_) {}
-        },
-        { once: true }
-      );
+    if (!opts.nativeAlreadyLoaded) {
+      playerSpinner.classList.remove('hidden');
+      masterAudio.muted = false;
+      try { masterAudio.volume = 1.0; } catch (_) {}
+      masterAudio.playbackRate = state.playbackRate;
+      masterAudio.dataset.proxyTried = '0';
+      masterAudio.src = streamUrl(item.id, 'audio');
+      if (resumeAt > 0) {
+        masterAudio.addEventListener(
+          'loadedmetadata',
+          () => {
+            try { masterAudio.currentTime = resumeAt; } catch (_) {}
+          },
+          { once: true }
+        );
+      }
+      masterAudio.play().catch(() => {
+        updatePlayIcons(false);
+        playerSpinner.classList.add('hidden');
+      });
     }
-    masterAudio.play().catch(() => {
-      updatePlayIcons(false);
-      playerSpinner.classList.add('hidden');
-    });
 
     // 2. Attach synced muted H.264 video when visible and not in Audio-Only mode
     slaveVideo.dataset.proxyTried = '0';
@@ -905,10 +921,52 @@
     subBtn.textContent = isSub ? 'Đã đăng ký' : 'Đăng ký';
   }
 
+  function syncNativeQueue() {
+    if (!window.__NATIVE_BOOST_AUDIO__) return;
+    try {
+      window.webkit.messageHandlers.ytPlayer.postMessage({
+        action: 'syncQueue',
+        queue: state.queue.slice(0, 100).map((v) => ({
+          id: v.id,
+          title: v.title || '',
+          channel: v.channel || '',
+          thumbnail: v.thumbnail || '',
+          durationSeconds: Number(v.durationSeconds) || 0
+        })),
+        loopMode: state.loopMode || 'off',
+        sleepAfterTrack: state.sleepUntil === -1
+      });
+    } catch (_) {}
+  }
+
+  function handleNativeTrackAdvance(videoId, remainingIds) {
+    if (!videoId) return;
+    let playedItem = null;
+    if (Array.isArray(remainingIds)) {
+      const pool = state.queue.slice();
+      const nextQueue = [];
+      for (const rid of remainingIds) {
+        const idx = pool.findIndex((x) => x.id === rid);
+        if (idx !== -1) nextQueue.push(pool.splice(idx, 1)[0]);
+      }
+      playedItem = pool.find((x) => x.id === videoId) || null;
+      state.queue = nextQueue;
+      try {
+        localStorage.setItem('yt_queue_v1', JSON.stringify(state.queue.slice(0, 100)));
+      } catch (_) {}
+      updateQueueUI();
+      if (state.current) renderRelatedAndQueue();
+    }
+    if (!state.current || state.current.id !== videoId) {
+      playVideo(playedItem || { id: videoId }, { fromAutoNext: true, nativeAlreadyLoaded: true });
+    }
+  }
+
   function saveQueue() {
     try {
       localStorage.setItem('yt_queue_v1', JSON.stringify(state.queue.slice(0, 100)));
     } catch (_) {}
+    syncNativeQueue();
   }
 
   function loadQueue() {
@@ -916,6 +974,7 @@
       const raw = JSON.parse(localStorage.getItem('yt_queue_v1') || '[]');
       if (Array.isArray(raw)) state.queue = raw.filter((x) => x && x.id).slice(0, 100);
     } catch (_) {}
+    syncNativeQueue();
   }
 
   function updateQueueUI() {
@@ -1909,6 +1968,7 @@
     const map = { off: '🔁 Lặp: Tắt', all: '🔁 Lặp: Tất cả', one: '🔂 Lặp: 1 bài' };
     $('loop-btn').textContent = map[state.loopMode] || map.off;
     $('loop-btn').classList.toggle('active', state.loopMode !== 'off');
+    syncNativeQueue();
   }
   $('loop-btn').addEventListener('click', () => {
     const order = ['off', 'all', 'one'];
@@ -2011,6 +2071,7 @@
     const banner = $('sleep-banner');
     const btn = $('sleep-btn');
     clearInterval(state.sleepTimerId);
+    syncNativeQueue();
 
     if (!state.sleepUntil) {
       banner.classList.add('hidden');

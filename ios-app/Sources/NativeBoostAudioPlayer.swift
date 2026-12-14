@@ -52,6 +52,7 @@ final class NativeBoostAudioPlayer {
   private var nativeQueue: [NativeQueueItem] = []
   private var loopMode: String = "off"
   private var sleepAfterTrack: Bool = false
+  private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
 
   var localPort: Int = 18899
   var onEvent: (([String: Any]) -> Void)?
@@ -247,7 +248,23 @@ final class NativeBoostAudioPlayer {
     }
   }
 
+  private func beginBackgroundTransitionTask() {
+    endBackgroundTransitionTask()
+    bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "AudioTrackTransition") { [weak self] in
+      self?.endBackgroundTransitionTask()
+    }
+  }
+
+  private func endBackgroundTransitionTask() {
+    if bgTaskId != .invalid {
+      let id = bgTaskId
+      bgTaskId = .invalid
+      UIApplication.shared.endBackgroundTask(id)
+    }
+  }
+
   func load(videoId: String, directUrl: String?, resumeAt: Double = 0) {
+    beginBackgroundTransitionTask()
     ensureAudioSession()
     loadGen += 1
     let gen = loadGen
@@ -307,12 +324,17 @@ final class NativeBoostAudioPlayer {
           }
           self.fallbackTier = 2
           self.startItem(url: u, gen: gen, attachTap: false, overrideMime: false)
+        } else if UIApplication.shared.applicationState == .background, let directU = URL(string: primaryDirect) {
+          // Background: skip loopback NWListener (may be suspended by iOS) and play direct CDN MP4 immediately
+          self.fallbackTier = 1
+          self.startItem(url: directU, gen: gen, attachTap: false, overrideMime: true)
         } else {
           // Tier 0: Local .m4a loopback 302 -> direct Google CDN MP4 so AVURLAsset recognizes container on iOS 16/17/18
           let m4aStr = "http://127.0.0.1:\(self.localPort)/api/stream/\(videoId).m4a?type=audio&raw=1"
           let chosenUrl = (!videoId.isEmpty ? URL(string: m4aStr) : nil) ?? URL(string: primaryDirect)
           guard let u = chosenUrl else {
             self.isSwitching = false
+            self.endBackgroundTransitionTask()
             self.emitState("error")
             return
           }
@@ -336,6 +358,7 @@ final class NativeBoostAudioPlayer {
       return
     }
     isSwitching = false
+    endBackgroundTransitionTask()
     emitState("error")
   }
 
@@ -385,6 +408,7 @@ final class NativeBoostAudioPlayer {
           } else if self.wantPlay {
             self.startPlaybackAtDesiredRate()
           }
+          self.endBackgroundTransitionTask()
         case .failed:
           self.triggerFallback(gen: gen)
         default:
@@ -411,6 +435,11 @@ final class NativeBoostAudioPlayer {
         return
       }
       if self.advanceNativeQueue() {
+        return
+      }
+      if self.loopMode == "all" {
+        self.wantPlay = true
+        self.seek(to: 0)
         return
       }
       self.emitState("ended")
@@ -578,6 +607,7 @@ final class NativeBoostAudioPlayer {
     player.pause()
     player.replaceCurrentItem(with: nil)
     currentTapContext = nil
+    endBackgroundTransitionTask()
     MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
   }
 

@@ -487,7 +487,7 @@
       card.addEventListener(
         'pointerdown',
         (e) => {
-          if (e.target.closest('.card-more-btn') || e.target.closest('.avatar-circle')) return;
+          if (state.pickMode || e.target.closest('.card-more-btn') || e.target.closest('.avatar-circle')) return;
           prefetchVideo(item.id);
         },
         { passive: true }
@@ -2259,6 +2259,8 @@
   }
 
   function openSearchOverlay(prefill = '') {
+    const pickBar = $('pick-bar');
+    if (pickBar) pickBar.classList.add('hidden');
     searchOverlay.classList.remove('hidden');
     searchInput.value = prefill;
     searchClear.classList.toggle('hidden', !prefill);
@@ -2268,12 +2270,14 @@
   }
 
   function closeSearchOverlay() {
+    clearTimeout(suggestTimer);
     if (suggestAbort) {
       suggestAbort.abort();
       suggestAbort = null;
     }
     searchOverlay.classList.add('hidden');
     searchInput.blur();
+    updateQueueUI();
   }
 
   $('open-search-btn').addEventListener('click', () => openSearchOverlay(''));
@@ -2428,7 +2432,15 @@
       if (r && r.ok === false) {
         throw new Error(`HTTP ${r.status}`);
       }
-      const data = await r.json();
+      let data = await r.json();
+      if (seq !== searchReqSeq) return;
+      if (!data.directVideoId && (!data.items || !data.items.length)) {
+        await new Promise((res) => setTimeout(res, 350));
+        if (seq !== searchReqSeq) return;
+        const r2 = await fetch(`/api/search?q=${encodeURIComponent(query)}`, { signal });
+        if (seq !== searchReqSeq) return;
+        if (r2 && r2.ok) data = await r2.json();
+      }
       if (seq !== searchReqSeq) return;
       if (data.directVideoId && data.items && data.items[0]) {
         playVideo(data.items[0]);

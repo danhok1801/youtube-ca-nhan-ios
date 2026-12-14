@@ -30,7 +30,7 @@ def main() -> None:
         sb_watch = c.get(f"{BASE}/api/watch/hxwpkM5w3Cc").json()
         assert len(sb_watch["sponsorSegments"]) >= 1, "Expected SponsorBlock segments on known video"
 
-        # 4. iOS WebKit RFC 7233 Byte-Range Audio & Video Probes
+        # 4. iOS WebKit RFC 7233 Byte-Range Audio & Video Probes (prefix, open-ended, mid-file seek)
         ra = c.get(
             f"{BASE}/api/stream/{vid}?type=audio",
             headers={"Range": "bytes=0-1023"},
@@ -40,6 +40,21 @@ def main() -> None:
         assert "bytes 0-1023/" in ra.headers.get("content-range", "")
         assert len(ra.content) == 1024
 
+        with c.stream(
+            "GET",
+            f"{BASE}/api/stream/{vid}?type=audio",
+            headers={"Range": "bytes=0-"},
+        ) as ra_open:
+            assert ra_open.status_code == 206, f"Expected 206 for open-ended audio Range, got {ra_open.status_code}"
+            assert next(ra_open.iter_bytes(4096), b""), "Expected audio bytes on open-ended Range"
+
+        ra_mid = c.get(
+            f"{BASE}/api/stream/{vid}?type=audio",
+            headers={"Range": "bytes=1048576-1049599"},
+        )
+        assert ra_mid.status_code == 206, f"Expected 206 for mid-file audio seek, got {ra_mid.status_code}"
+        assert len(ra_mid.content) == 1024
+
         rv = c.get(
             f"{BASE}/api/stream/{vid}?type=video&q=720",
             headers={"Range": "bytes=0-1023"},
@@ -47,6 +62,14 @@ def main() -> None:
         assert rv.status_code == 206, f"Expected 206 for video Range, got {rv.status_code}"
         assert "video/mp4" in rv.headers.get("content-type", "")
         assert len(rv.content) == 1024
+
+        with c.stream(
+            "GET",
+            f"{BASE}/api/stream/{vid}?type=video&q=720",
+            headers={"Range": "bytes=0-"},
+        ) as rv_open:
+            assert rv_open.status_code == 206, f"Expected 206 for open-ended video Range, got {rv_open.status_code}"
+            assert next(rv_open.iter_bytes(4096), b""), "Expected video bytes on open-ended Range"
 
         # 5. Google OAuth2 Device Flow & Account History endpoints
         st = c.get(f"{BASE}/api/auth/status").json()

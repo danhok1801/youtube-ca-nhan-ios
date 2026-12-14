@@ -75,6 +75,22 @@ _inflight: dict[str, asyncio.Future[dict[str, Any]]] = {}
 _feed_cache: dict[str, tuple[float, Any]] = {}
 _sponsor_cache: dict[str, list[dict[str, Any]]] = {}
 _pending_device: dict[str, Any] = {}
+_visitor_cache: tuple[float, str] = (0.0, "")
+
+VISIONOS_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+)
+VISIONOS_CLIENT: dict[str, Any] = {
+    "clientName": "VISIONOS",
+    "clientVersion": "1.02",
+    "deviceMake": "Apple",
+    "deviceModel": "RealityDevice17,1",
+    "osName": "visionOS",
+    "osVersion": "26.5.23O471",
+    "hl": "vi",
+    "gl": "VN",
+}
 
 AD_NODE_KEYS = frozenset(
     {
@@ -218,6 +234,7 @@ async def lifespan(_app: FastAPI):
         follow_redirects=True,
         limits=httpx.Limits(max_keepalive_connections=20, max_connections=60),
     )
+    asyncio.create_task(_get_visionos_visitor_data())
     yield
     await http_client.aclose()
     await stream_client.aclose()
@@ -710,32 +727,34 @@ def _extract_streams_sync(video_id: str) -> dict[str, Any]:
     }
 
 
-async def _extract_streams_innertube_fast(video_id: str) -> dict[str, Any] | None:
+async def _get_visionos_visitor_data(force_refresh: bool = False) -> str:
+    global _visitor_cache
+    now = time.time()
+    exp, cached = _visitor_cache
+    if not force_refresh and cached and exp > now:
+        return cached
     assert http_client is not None
-    ios_ua = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
-    payload = {
-        "videoId": video_id,
-        "context": {
-            "client": {
-                "clientName": "IOS",
-                "clientVersion": "20.10.4",
-                "deviceMake": "Apple",
-                "deviceModel": "iPhone16,2",
-                "osName": "iPhone",
-                "osVersion": "18.3.2.22D82",
-                "hl": "vi",
-                "gl": "VN",
-            }
-        },
-    }
-    r = await http_client.post(
-        "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
-        json=payload,
-        headers={"User-Agent": ios_ua, "X-YouTube-Client-Name": "5"},
-    )
-    if r.status_code != 200:
-        return None
-    d = r.json()
+    try:
+        r = await http_client.post(
+            "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false",
+            json={"context": {"client": VISIONOS_CLIENT}},
+            headers={
+                "User-Agent": VISIONOS_UA,
+                "X-YouTube-Client-Name": "101",
+                "X-YouTube-Client-Version": "1.02",
+            },
+        )
+        if r.status_code == 200:
+            vd = str((r.json().get("responseContext") or {}).get("visitorData") or "")
+            if vd:
+                _visitor_cache = (now + 3600, vd)
+                return vd
+    except Exception:
+        pass
+    return cached
+
+
+def _parse_innertube_player(video_id: str, d: dict[str, Any], ua: str) -> dict[str, Any] | None:
     if d.get("playabilityStatus", {}).get("status") != "OK":
         return None
 
@@ -748,6 +767,7 @@ async def _extract_streams_innertube_fast(video_id: str) -> dict[str, Any] | Non
         for f in af
         if "audio/mp4" in str(f.get("mimeType", "")) and f.get("url")
     ]
+
     def _audio_rank(f: dict[str, Any]) -> tuple[int, int, int]:
         at = f.get("audioTrack") or {}
         disp = str(at.get("displayName", "")).lower()
@@ -767,11 +787,11 @@ async def _extract_streams_innertube_fast(video_id: str) -> dict[str, Any] | Non
                 videos[h] = f
 
     hls_url = sd.get("hlsManifestUrl")
-    is_live = bool(vd.get("isLiveContent"))
+    is_live = bool(vd.get("isLive")) or (bool(vd.get("isLiveContent")) and not m4a)
     if not m4a and not (is_live and hls_url):
         return None
 
-    req_headers = {"User-Agent": ios_ua}
+    req_headers = {"User-Agent": ua}
     chosen_audio = m4a[0] if m4a else None
     return {
         "id": video_id,
@@ -805,6 +825,70 @@ async def _extract_streams_innertube_fast(video_id: str) -> dict[str, Any] | Non
     }
 
 
+async def _extract_streams_innertube_fast(
+    video_id: str, force_refresh: bool = False
+) -> dict[str, Any] | None:
+    assert http_client is not None
+
+    # Primary: VISIONOS + visitorData (avoids googlevideo 403 on open-ended/seek Range without PO token)
+    vd = await _get_visionos_visitor_data(force_refresh=force_refresh)
+    v_client = dict(VISIONOS_CLIENT)
+    v_headers = {
+        "User-Agent": VISIONOS_UA,
+        "X-YouTube-Client-Name": "101",
+        "X-YouTube-Client-Version": "1.02",
+    }
+    if vd:
+        v_client["visitorData"] = vd
+        v_headers["X-Goog-Visitor-Id"] = vd
+    try:
+        r = await http_client.post(
+            "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+            json={
+                "videoId": video_id,
+                "context": {"client": v_client},
+                "contentCheckOk": True,
+                "racyCheckOk": True,
+            },
+            headers=v_headers,
+        )
+        if r.status_code == 200:
+            parsed = _parse_innertube_player(video_id, r.json(), VISIONOS_UA)
+            if parsed is not None:
+                return parsed
+    except Exception:
+        pass
+
+    # Fallback: IOS client
+    ios_ua = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+    payload = {
+        "videoId": video_id,
+        "context": {
+            "client": {
+                "clientName": "IOS",
+                "clientVersion": "20.10.4",
+                "deviceMake": "Apple",
+                "deviceModel": "iPhone16,2",
+                "osName": "iPhone",
+                "osVersion": "18.3.2.22D82",
+                "hl": "vi",
+                "gl": "VN",
+            }
+        },
+    }
+    try:
+        r = await http_client.post(
+            "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+            json=payload,
+            headers={"User-Agent": ios_ua, "X-YouTube-Client-Name": "5"},
+        )
+        if r.status_code == 200:
+            return _parse_innertube_player(video_id, r.json(), ios_ua)
+    except Exception:
+        pass
+    return None
+
+
 async def resolve_streams(video_id: str, force_refresh: bool = False) -> dict[str, Any]:
     now = time.time()
     cached = _stream_cache.get(video_id)
@@ -819,13 +903,14 @@ async def resolve_streams(video_id: str, force_refresh: bool = False) -> dict[st
     fut = loop.create_future()
     _inflight[video_id] = fut
     try:
-        fast = await _extract_streams_innertube_fast(video_id)
+        fast = await _extract_streams_innertube_fast(video_id, force_refresh=force_refresh)
         data = fast if fast is not None else await loop.run_in_executor(_executor, _extract_streams_sync, video_id)
         _stream_cache[video_id] = data
         fut.set_result(data)
         return data
     except Exception as exc:
         fut.set_exception(exc)
+        _ = fut.exception()
         raise
     finally:
         _inflight.pop(video_id, None)
@@ -954,6 +1039,9 @@ async def api_home(category: str = Query("all")) -> dict[str, Any]:
 
     if category != "all" and merged:
         _feed_cache[cache_key] = (now, merged)
+    for top in merged[:2]:
+        if top["id"] not in _stream_cache:
+            asyncio.create_task(_safe_prefetch(top["id"]))
     return {"items": merged[:36], "category": category}
 
 

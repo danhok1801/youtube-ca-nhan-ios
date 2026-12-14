@@ -360,6 +360,37 @@
       : `${m}:${String(r).padStart(2, '0')}`;
   }
 
+  function parseDurationText(str) {
+    if (!str || typeof str !== 'string') return 0;
+    const parts = str.trim().split(':').map((x) => Number(x));
+    if (!parts.length || parts.some((x) => !Number.isFinite(x) || x < 0)) return 0;
+    return parts.reduce((acc, v) => acc * 60 + v, 0);
+  }
+
+  function getEffectiveDuration() {
+    const metaDur =
+      state.current && Number.isFinite(state.current.durationSeconds) && state.current.durationSeconds > 0
+        ? state.current.durationSeconds
+        : 0;
+    const audioDur =
+      Number.isFinite(masterAudio.duration) && masterAudio.duration > 0
+        ? masterAudio.duration
+        : 0;
+    if (metaDur > 0) {
+      return audioDur > 0 && Math.abs(audioDur - metaDur) <= 3 ? audioDur : metaDur;
+    }
+    return audioDur;
+  }
+
+  const _prefetchedAt = new Map();
+  function prefetchVideo(videoId) {
+    if (!videoId) return;
+    const now = Date.now();
+    if (now - (_prefetchedAt.get(videoId) || 0) < 120000) return;
+    _prefetchedAt.set(videoId, now);
+    fetch(`/api/prefetch/${encodeURIComponent(videoId)}`).catch(() => {});
+  }
+
   function esc(str) {
     const d = document.createElement('div');
     d.textContent = str == null ? '' : String(str);
@@ -451,6 +482,15 @@
       const vid = card.dataset.vid;
       const item = byId.get(vid);
       if (!item) return;
+
+      card.addEventListener(
+        'pointerdown',
+        (e) => {
+          if (e.target.closest('.card-more-btn') || e.target.closest('.avatar-circle')) return;
+          prefetchVideo(item.id);
+        },
+        { passive: true }
+      );
 
       card.addEventListener('click', (e) => {
         const moreBtn = e.target.closest('.card-more-btn');
@@ -673,6 +713,7 @@
         ? prevSaved.progress
         : 0;
 
+    const parsedDur = item.durationSeconds || parseDurationText(item.duration) || 0;
     state.current = {
       id: item.id,
       title: item.title || 'Đang tải...',
@@ -681,7 +722,7 @@
       channelAvatar: item.channelAvatar || '',
       thumbnail: item.thumbnail || `https://i.ytimg.com/vi/${item.id}/hq720.jpg`,
       duration: item.duration || '',
-      durationSeconds: item.durationSeconds || 0,
+      durationSeconds: parsedDur,
       isLive: Boolean(item.isLive),
       sponsorSegments: [],
       description: ''
@@ -696,7 +737,7 @@
     scrubBubble.textContent = '0:00';
     timeDisplay.textContent = item.isLive
       ? '🔴 TRỰC TIẾP'
-      : `0:00 / ${fmtTime(item.durationSeconds || 0)}`;
+      : `0:00 / ${fmtTime(parsedDur)}`;
 
     // Show Watch Sheet immediately (keep minimized if auto-next happened while minimized/locked)
     watchSheet.classList.remove('hidden');
@@ -762,7 +803,7 @@
 
         renderWatchMeta();
         if (!state.isScrubbing) {
-          const effDur = masterAudio.duration || detail.durationSeconds || 0;
+          const effDur = getEffectiveDuration();
           const effCur = masterAudio.currentTime || 0;
           if (detail.isLive) {
             timeDisplay.textContent = '🔴 TRỰC TIẾP';
@@ -783,7 +824,7 @@
     const box = $('sponsor-markers');
     if (!box) return;
     const c = state.current;
-    const dur = (c && c.durationSeconds) || masterAudio.duration || 0;
+    const dur = getEffectiveDuration();
     const segs = (c && Array.isArray(c.sponsorSegments)) ? c.sponsorSegments : [];
     if (!state.sponsorSkip || !dur || !segs.length) {
       box.innerHTML = '';
@@ -880,7 +921,7 @@
   // -------------------------------------------------------------------------
 
   masterAudio.addEventListener('loadedmetadata', () => {
-    const dur = masterAudio.duration || (state.current && state.current.durationSeconds) || 0;
+    const dur = getEffectiveDuration();
     const cur = masterAudio.currentTime || 0;
     if (dur > 0 && !state.isScrubbing) {
       setProgressVisual((cur / dur) * 100);
@@ -1013,7 +1054,7 @@
   let lastSkippedEnd = -1;
   masterAudio.addEventListener('timeupdate', () => {
     const cur = masterAudio.currentTime || 0;
-    const dur = masterAudio.duration || (state.current && state.current.durationSeconds) || 0;
+    const dur = getEffectiveDuration();
 
     // Auto-skip baked-in sponsor/promo segments (works even while iPhone screen is locked)
     if (
@@ -1082,7 +1123,9 @@
     const now = Date.now();
     if (state.current && cur > 5 && now - lastProgressSave > 8000) {
       lastProgressSave = now;
-      state.current.durationSeconds = Math.floor(dur || state.current.durationSeconds || 0);
+      if (!state.current.durationSeconds && dur > 0) {
+        state.current.durationSeconds = Math.floor(dur);
+      }
       recordHistory(state.current, Math.floor(cur));
     }
   });
@@ -1189,7 +1232,7 @@
   }
 
   function seekToSeconds(sec) {
-    const dur = masterAudio.duration || (state.current && state.current.durationSeconds) || 0;
+    const dur = getEffectiveDuration();
     const clamped = dur > 0 ? Math.max(0, Math.min(dur, sec)) : Math.max(0, sec);
     const shouldPlay = !masterAudio.paused;
     if (dur > 0) {
@@ -1337,7 +1380,7 @@
     const rect = progressWrap.getBoundingClientRect();
     if (!rect.width) return;
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    const dur = masterAudio.duration || (state.current && state.current.durationSeconds) || 0;
+    const dur = getEffectiveDuration();
     const target = ratio * dur;
     pendingScrubTarget = target;
     setProgressVisual(ratio * 100);

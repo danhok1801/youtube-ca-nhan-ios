@@ -683,6 +683,14 @@ final class YouTubeLocalEngine {
 
     if !items.isEmpty {
       await store.setHome(category, items: items)
+      let topIds = items.prefix(2).compactMap { $0["id"] as? String }
+      Task.detached(priority: .utility) { [weak self] in
+        guard let self else { return }
+        _ = await self.fetchVisitorData()
+        for vid in topIds {
+          _ = await self.fetchPlayer(videoId: vid)
+        }
+      }
     }
     return items
   }

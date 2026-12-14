@@ -560,7 +560,12 @@ final class NativeBoostAudioPlayer {
   private func durationSeconds() -> Double {
     if let d = player.currentItem?.duration {
       let s = CMTimeGetSeconds(d)
-      if s.isFinite && s > 0 { return s }
+      if s.isFinite && s > 0 {
+        if resolvedDuration > 0 && abs(s - resolvedDuration) > 3.0 {
+          return resolvedDuration
+        }
+        return s
+      }
     }
     return resolvedDuration > 0 ? resolvedDuration : 0
   }

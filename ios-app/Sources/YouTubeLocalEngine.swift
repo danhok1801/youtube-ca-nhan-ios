@@ -603,10 +603,21 @@ final class YouTubeLocalEngine {
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
     req.setValue("vi-VN,vi;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
     for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
-    guard let (data, _) = try? await URLSession.shared.data(for: req),
-          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-    else { return [:] }
-    return obj
+    for attempt in 0..<2 {
+      do {
+        let (data, _) = try await URLSession.shared.data(for: req)
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+          return obj
+        }
+      } catch {
+        if attempt == 0 {
+          try? await Task.sleep(nanoseconds: 250_000_000)
+          continue
+        }
+      }
+      break
+    }
+    return [:]
   }
 
   private func innertubeWeb(_ endpoint: String, payload: [String: Any]) async -> [String: Any] {

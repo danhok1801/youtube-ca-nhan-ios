@@ -106,8 +106,16 @@ final class LocalHTTPServer {
               for cb in callbacks { cb(p) }
             }
           }
-        } else if case .failed = state, !didReachReady {
-          self.startEphemeral()
+        } else if case .failed = state {
+          if !didReachReady {
+            self.startEphemeral()
+          } else {
+            self.listener?.cancel()
+            self.listener = nil
+            self.queue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+              self?.startOnQueue { _ in }
+            }
+          }
         }
       }
       l.newConnectionHandler = { [weak self] conn in

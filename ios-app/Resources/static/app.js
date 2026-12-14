@@ -2198,7 +2198,15 @@
     renderSkeletons(container, 6);
 
     try {
-      const r = await fetch(`/api/search?q=${encodeURIComponent(query)}`, { signal });
+      let r;
+      try {
+        r = await fetch(`/api/search?q=${encodeURIComponent(query)}`, { signal });
+      } catch (firstErr) {
+        if (seq !== searchReqSeq || (firstErr && firstErr.name === 'AbortError')) throw firstErr;
+        await new Promise((res) => setTimeout(res, 450));
+        if (seq !== searchReqSeq) return;
+        r = await fetch(`/api/search?q=${encodeURIComponent(query)}`, { signal });
+      }
       if (seq !== searchReqSeq) return;
       if (r && r.ok === false) {
         throw new Error(`HTTP ${r.status}`);

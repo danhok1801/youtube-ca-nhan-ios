@@ -379,7 +379,7 @@ final class NativeBoostAudioPlayer {
     }
     let asset = AVURLAsset(url: url, options: options.isEmpty ? nil : options)
     let item = AVPlayerItem(asset: asset)
-    item.preferredForwardBufferDuration = 8.0
+    item.preferredForwardBufferDuration = 2.5
 
     // Observe BOTH .new and .initial so we NEVER miss .readyToPlay and deadlock isSwitching!
     statusObs = item.observe(\.status, options: [.new, .initial]) { [weak self] it, _ in

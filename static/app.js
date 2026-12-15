@@ -2507,6 +2507,11 @@
         playVideo(data.items[0]);
       }
       renderVideoFeed(container, data.items || []);
+      if (!state.pickMode && Array.isArray(data.items)) {
+        data.items.slice(0, 2).forEach((it) => {
+          if (it && it.id) prefetchVideo(it.id);
+        });
+      }
     } catch (err) {
       if (seq !== searchReqSeq || (err && err.name === 'AbortError')) return;
       container.innerHTML = `<div class="empty-state">Tìm kiếm thất bại, vui lòng thử lại.</div>`;

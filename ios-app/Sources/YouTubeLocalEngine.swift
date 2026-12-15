@@ -694,12 +694,16 @@ final class YouTubeLocalEngine {
 
     if !items.isEmpty {
       await store.setHome(category, items: items)
-      let topIds = items.prefix(2).compactMap { $0["id"] as? String }
+      let topIds = Array(items.prefix(4).compactMap { $0["id"] as? String })
       Task.detached(priority: .utility) { [weak self] in
         guard let self else { return }
         _ = await self.fetchVisitorData()
-        for vid in topIds {
-          _ = await self.fetchPlayer(videoId: vid)
+        await withTaskGroup(of: Void.self) { group in
+          for vid in topIds {
+            group.addTask {
+              _ = await self.fetchPlayer(videoId: vid)
+            }
+          }
         }
       }
     }
@@ -1001,18 +1005,8 @@ final class YouTubeLocalEngine {
 
       let vd = pData["videoDetails"] as? [String: Any] ?? [:]
       let isLive = vd["isLiveContent"] as? Bool ?? false
-      var hlsAudioUrl = ""
-      var hlsVideoUrls: [String: String] = [:]
-      if !isLive, let hls = parsed.hls, !hls.isEmpty {
-        let hlsParsed = await self.parseHLSManifest(hls, preferredTrackId: parsed.defaultTrackId)
-        hlsAudioUrl = hlsParsed.audioUrl
-        hlsVideoUrls = hlsParsed.videoUrls
-      }
-
-      var mergedQ = Set(parsed.qualities)
-      for k in hlsVideoUrls.keys {
-        if let h = Int(k) { mergedQ.insert(h) }
-      }
+      let hlsAudioUrl = ""
+      let hlsVideoUrls: [String: String] = [:]
 
       let out: [String: Any] = [
         "id": videoId,
@@ -1023,7 +1017,7 @@ final class YouTubeLocalEngine {
         "durationSeconds": Int(vd["lengthSeconds"] as? String ?? "0") ?? 0,
         "isLive": isLive,
         "thumbnail": "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg",
-        "qualities": mergedQ.sorted(),
+        "qualities": parsed.qualities.sorted(),
         "hlsUrl": parsed.hls ?? NSNull(),
         "hlsAudioUrl": hlsAudioUrl,
         "hlsVideoUrls": hlsVideoUrls,
@@ -1031,8 +1025,28 @@ final class YouTubeLocalEngine {
         "directVideoUrls": parsed.videoUrls
       ]
 
-      if !hlsAudioUrl.isEmpty || !parsed.audioUrl.isEmpty || parsed.hls != nil {
+      if !parsed.audioUrl.isEmpty || parsed.hls != nil {
         await self.store.setPlayer(videoId, data: out)
+        // Parse HLS manifest in background so initial playback never blocks 300-500ms on .m3u8 fetch
+        if !isLive, let hls = parsed.hls, !hls.isEmpty {
+          let defaultTrackId = parsed.defaultTrackId
+          let baseQualities = parsed.qualities
+          Task.detached(priority: .utility) { [weak self] in
+            guard let self else { return }
+            let hlsParsed = await self.parseHLSManifest(hls, preferredTrackId: defaultTrackId)
+            guard !hlsParsed.audioUrl.isEmpty || !hlsParsed.videoUrls.isEmpty else { return }
+            if var cached = await self.store.getPlayer(videoId) {
+              cached["hlsAudioUrl"] = hlsParsed.audioUrl
+              cached["hlsVideoUrls"] = hlsParsed.videoUrls
+              var mergedQ = Set(baseQualities)
+              for k in hlsParsed.videoUrls.keys {
+                if let h = Int(k) { mergedQ.insert(h) }
+              }
+              cached["qualities"] = mergedQ.sorted()
+              await self.store.setPlayer(videoId, data: cached)
+            }
+          }
+        }
       }
       return out
     }

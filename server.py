@@ -72,7 +72,7 @@ CATEGORY_QUERIES: dict[str, str] = {
 _executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="ytdlp")
 _stream_cache: dict[str, dict[str, Any]] = {}
 _inflight: dict[str, asyncio.Future[dict[str, Any]]] = {}
-_watch_inflight: dict[str, asyncio.Future[dict[str, Any]]] = {}
+_watch_inflight: dict[str, asyncio.Task[dict[str, Any]]] = {}
 _pin_failures: dict[str, list[float]] = {}
 _feed_cache: dict[str, tuple[float, Any]] = {}
 _sponsor_cache: dict[str, list[dict[str, Any]]] = {}
@@ -301,7 +301,7 @@ async def api_pin_unlock(request: Request) -> Response:
         _pin_failures[client_ip] = recent
         return JSONResponse({"ok": False, "detail": "Sai mã khóa"}, status_code=403)
     _pin_failures.pop(client_ip, None)
-    resp = JSONResponse({"ok": True, "token": APP_PIN_TOKEN})
+    resp = JSONResponse({"ok": True})
     if APP_PIN_TOKEN:
         resp.set_cookie(
             key="yt_pin",
@@ -1177,103 +1177,103 @@ async def fetch_sponsor_segments(video_id: str) -> list[dict[str, Any]]:
     return segs
 
 
+async def _fetch_watch_data(video_id: str) -> dict[str, Any]:
+    next_task = asyncio.create_task(innertube_post("next", {"videoId": video_id}))
+    stream_task = asyncio.create_task(resolve_streams(video_id))
+    sponsor_task = asyncio.create_task(fetch_sponsor_segments(video_id))
+
+    next_data, stream_data, sponsor_segs = await asyncio.gather(
+        next_task, stream_task, sponsor_task, return_exceptions=True
+    )
+    if isinstance(stream_data, Exception):
+        err_msg = str(stream_data)
+        lower_msg = err_msg.lower()
+        if "unavailable" in lower_msg or "not available" in lower_msg or "private video" in lower_msg:
+            raise HTTPException(status_code=404, detail="Video không tồn tại hoặc không khả dụng")
+        raise HTTPException(status_code=502, detail=f"Không lấy được luồng phát: {err_msg}")
+    if isinstance(sponsor_segs, Exception):
+        sponsor_segs = []
+
+    title = stream_data["title"]
+    channel = stream_data["channel"]
+    channel_id = stream_data["channelId"]
+    channel_avatar = ""
+    subscribers = ""
+    views = ""
+    published = ""
+    description = ""
+    related: list[dict[str, Any]] = []
+
+    if isinstance(next_data, dict):
+        p1 = _find_first(next_data, "videoPrimaryInfoRenderer") or {}
+        p2 = _find_first(next_data, "videoSecondaryInfoRenderer") or {}
+
+        title = _runs_text(p1.get("title")) or title
+        vc = p1.get("viewCount", {}).get("videoViewCountRenderer", {})
+        views = _runs_text(vc.get("shortViewCount")) or _runs_text(vc.get("viewCount"))
+        published = _runs_text(p1.get("relativeDateText")) or _runs_text(p1.get("dateText"))
+
+        owner = p2.get("owner", {}).get("videoOwnerRenderer", {})
+        channel = _runs_text(owner.get("title")) or channel
+        channel_id = (
+            owner.get("navigationEndpoint", {}).get("browseEndpoint", {}).get("browseId")
+            or channel_id
+        )
+        av_thumbs = owner.get("thumbnail", {}).get("thumbnails", [])
+        if av_thumbs:
+            channel_avatar = av_thumbs[-1].get("url", "")
+        subscribers = _runs_text(owner.get("subscriberCountText"))
+        description = (
+            p2.get("attributedDescription", {}).get("content", "")
+            or _runs_text(p2.get("description"))
+        )
+        related = [v for v in extract_videos_from_tree(next_data, limit=24) if v["id"] != video_id]
+
+    # Pre-warm top Up-Next video in the background so locked-screen auto-next is instant (<30ms)
+    if related:
+        first_next_id = related[0]["id"]
+        if first_next_id not in _stream_cache:
+            asyncio.create_task(_safe_prefetch(first_next_id))
+
+    return {
+        "id": video_id,
+        "title": title,
+        "channel": channel,
+        "channelId": channel_id,
+        "channelAvatar": channel_avatar,
+        "subscribers": subscribers,
+        "views": views,
+        "published": published,
+        "description": description,
+        "durationSeconds": stream_data["durationSeconds"],
+        "isLive": stream_data["isLive"],
+        "thumbnail": stream_data["thumbnail"],
+        "qualities": stream_data["qualities"],
+        "hlsUrl": stream_data["hlsUrl"] if stream_data["isLive"] else None,
+        "sponsorSegments": sponsor_segs,
+        "related": related,
+    }
+
+
 @app.get("/api/watch/{video_id}")
 async def api_watch(video_id: str) -> dict[str, Any]:
     if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
         raise HTTPException(status_code=400, detail="Mã video không hợp lệ")
 
-    inflight = _watch_inflight.get(video_id)
-    if inflight is not None:
-        return await inflight
+    task = _watch_inflight.get(video_id)
+    if task is None or task.done():
+        task = asyncio.create_task(_fetch_watch_data(video_id))
+        _watch_inflight[video_id] = task
 
-    loop = asyncio.get_running_loop()
-    fut: asyncio.Future[dict[str, Any]] = loop.create_future()
-    _watch_inflight[video_id] = fut
-    try:
-        next_task = asyncio.create_task(innertube_post("next", {"videoId": video_id}))
-        stream_task = asyncio.create_task(resolve_streams(video_id))
-        sponsor_task = asyncio.create_task(fetch_sponsor_segments(video_id))
+        def _cleanup(done_task: asyncio.Task[dict[str, Any]]) -> None:
+            if _watch_inflight.get(video_id) is done_task:
+                _watch_inflight.pop(video_id, None)
+            if not done_task.cancelled():
+                done_task.exception()
 
-        next_data, stream_data, sponsor_segs = await asyncio.gather(
-            next_task, stream_task, sponsor_task, return_exceptions=True
-        )
-        if isinstance(stream_data, Exception):
-            err_msg = str(stream_data)
-            lower_msg = err_msg.lower()
-            if "unavailable" in lower_msg or "not available" in lower_msg or "private video" in lower_msg:
-                raise HTTPException(status_code=404, detail="Video không tồn tại hoặc không khả dụng")
-            raise HTTPException(status_code=502, detail=f"Không lấy được luồng phát: {err_msg}")
-        if isinstance(sponsor_segs, Exception):
-            sponsor_segs = []
+        task.add_done_callback(_cleanup)
 
-        title = stream_data["title"]
-        channel = stream_data["channel"]
-        channel_id = stream_data["channelId"]
-        channel_avatar = ""
-        subscribers = ""
-        views = ""
-        published = ""
-        description = ""
-        related: list[dict[str, Any]] = []
-
-        if isinstance(next_data, dict):
-            p1 = _find_first(next_data, "videoPrimaryInfoRenderer") or {}
-            p2 = _find_first(next_data, "videoSecondaryInfoRenderer") or {}
-
-            title = _runs_text(p1.get("title")) or title
-            vc = p1.get("viewCount", {}).get("videoViewCountRenderer", {})
-            views = _runs_text(vc.get("shortViewCount")) or _runs_text(vc.get("viewCount"))
-            published = _runs_text(p1.get("relativeDateText")) or _runs_text(p1.get("dateText"))
-
-            owner = p2.get("owner", {}).get("videoOwnerRenderer", {})
-            channel = _runs_text(owner.get("title")) or channel
-            channel_id = (
-                owner.get("navigationEndpoint", {}).get("browseEndpoint", {}).get("browseId")
-                or channel_id
-            )
-            av_thumbs = owner.get("thumbnail", {}).get("thumbnails", [])
-            if av_thumbs:
-                channel_avatar = av_thumbs[-1].get("url", "")
-            subscribers = _runs_text(owner.get("subscriberCountText"))
-            description = (
-                p2.get("attributedDescription", {}).get("content", "")
-                or _runs_text(p2.get("description"))
-            )
-            related = [v for v in extract_videos_from_tree(next_data, limit=24) if v["id"] != video_id]
-
-        # Pre-warm top Up-Next video in the background so locked-screen auto-next is instant (<30ms)
-        if related:
-            first_next_id = related[0]["id"]
-            if first_next_id not in _stream_cache:
-                asyncio.create_task(_safe_prefetch(first_next_id))
-
-        result = {
-            "id": video_id,
-            "title": title,
-            "channel": channel,
-            "channelId": channel_id,
-            "channelAvatar": channel_avatar,
-            "subscribers": subscribers,
-            "views": views,
-            "published": published,
-            "description": description,
-            "durationSeconds": stream_data["durationSeconds"],
-            "isLive": stream_data["isLive"],
-            "thumbnail": stream_data["thumbnail"],
-            "qualities": stream_data["qualities"],
-            "hlsUrl": stream_data["hlsUrl"] if stream_data["isLive"] else None,
-            "sponsorSegments": sponsor_segs,
-            "related": related,
-        }
-        fut.set_result(result)
-        return result
-    except Exception as exc:
-        if not fut.done():
-            fut.set_exception(exc)
-            _ = fut.exception()
-        raise
-    finally:
-        _watch_inflight.pop(video_id, None)
+    return await asyncio.shield(task)
 
 
 async def _safe_prefetch(video_id: str) -> None:

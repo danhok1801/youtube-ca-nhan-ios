@@ -120,6 +120,18 @@ final class NativeBoostAudioPlayer {
     let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
     timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] _ in
       guard let self, !self.isSwitching else { return }
+      let cur = self.currentTimeSeconds()
+      let dur = self.durationSeconds()
+      if self.wantPlay && self.player.timeControlStatus == .paused {
+        if dur > 5 && cur >= dur - 0.6 {
+          self.handleTrackEnded(gen: self.loadGen)
+          return
+        }
+        if self.player.currentItem?.status == .readyToPlay {
+          self.ensureAudioSession()
+          self.startPlaybackAtDesiredRate()
+        }
+      }
       self.emitState("timeupdate")
       self.updateNowPlayingInfo()
     }
@@ -213,18 +225,42 @@ final class NativeBoostAudioPlayer {
     ]
   }
 
+  private func handleTrackEnded(gen: Int) {
+    guard gen == self.loadGen else { return }
+    if self.sleepAfterTrack {
+      self.sleepAfterTrack = false
+      self.wantPlay = false
+      self.emitState("ended")
+      return
+    }
+    if self.loopMode == "one" {
+      self.wantPlay = true
+      self.seek(to: 0)
+      return
+    }
+    if self.advanceNativeQueue() {
+      return
+    }
+    if self.loopMode == "all" {
+      self.wantPlay = true
+      self.seek(to: 0)
+      return
+    }
+    self.emitState("ended")
+  }
+
   @discardableResult
   private func advanceNativeQueue() -> Bool {
     guard !nativeQueue.isEmpty else { return false }
     let next = nativeQueue.removeFirst()
     let remaining = nativeQueue.map { $0.id }
-    updateMetadata(title: next.title, artist: next.channel, artworkUrl: next.thumbnail)
-    load(videoId: next.id, directUrl: nil, resumeAt: 0)
     onEvent?([
       "type": "nativeAutoNext",
       "videoId": next.id,
       "remainingIds": remaining
     ])
+    updateMetadata(title: next.title, artist: next.channel, artworkUrl: next.thumbnail)
+    load(videoId: next.id, directUrl: nil, resumeAt: 0)
     return true
   }
 
@@ -422,27 +458,7 @@ final class NativeBoostAudioPlayer {
       object: item,
       queue: .main
     ) { [weak self] _ in
-      guard let self, gen == self.loadGen else { return }
-      if self.sleepAfterTrack {
-        self.sleepAfterTrack = false
-        self.wantPlay = false
-        self.emitState("ended")
-        return
-      }
-      if self.loopMode == "one" {
-        self.wantPlay = true
-        self.seek(to: 0)
-        return
-      }
-      if self.advanceNativeQueue() {
-        return
-      }
-      if self.loopMode == "all" {
-        self.wantPlay = true
-        self.seek(to: 0)
-        return
-      }
-      self.emitState("ended")
+      self?.handleTrackEnded(gen: gen)
     }
 
     player.replaceCurrentItem(with: item)
